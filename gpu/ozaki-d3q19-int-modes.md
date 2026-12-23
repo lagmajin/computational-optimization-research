@@ -111,3 +111,21 @@ ux 0.032914、reverse 263774、invalid 0）。
 - warp 分担は流れのアクセスパターンのみ。MRT 衝突全体の移植は未実施。
 - Nsight Compute のカウンタは未取得（実測帯域・占有率は推定のみ）。
 - 壁近傍の分離、中間値の削減・ループ展開量・ブロックサイズの感度は未実施。
+
+## Nsight Compute の試行（権限でブロック）
+
+`ncu --target-processes all --kernel-name regex:stepQ --launch-skip 4 --launch-count 2 --set basic --csv stages.exe 64 20 14 1` は
+
+```
+ERR_NVGPUCTRPERM - The user does not have permission to access NVIDIA GPU Performance Counters on the target device 0.
+```
+
+で失敗した（ncu 2026.1.0 はインストール済み）。GPU パフォーマンスカウンタの利用許可は管理者権限かドライバ設定が必要で、
+エージェントからは変更できない。実測帯域・占有率・warp 停止理由は未取得のまま。
+
+## MRT 衝突全体の warp 分担移植の見積もり
+
+`fused` は `__shared__ int sm[BS][13]` と `mma.sync.aligned.m16n8k16` を使う warp 協調コードで、
+スレッドは 1 セル分 19 方向を保持する前提。1 レーン = 1 方向の設計に移すには衝突アルゴリズムの再設計が要る。
+既に測った流れのアクセスパターンだけでも warp 分担は 1.7 倍遅い（`warpsplit.cu`）ので、移植の期待値は低い。
+未実施であることを明記する。
