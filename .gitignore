@@ -1,0 +1,30 @@
+# Build
+build/
+out/
+bin/
+lib/
+*.obj
+*.o
+*.exe
+*.dll
+*.so
+*.a
+*.lib
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+
+# Benchmark raw output
+benchmarks/raw/
+
+# OS
+.DS_Store
+Thumbs.db
