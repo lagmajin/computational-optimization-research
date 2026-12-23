@@ -78,7 +78,17 @@ function run(scheme)
             Y[y,x] = (1-beta)*k + beta*Yc[y,x]
         end
     end
-    varp = [var(K[t][y, x] for t in 1:T) for y in 1:size(Y,1), x in 1:size(Y,2)]
+    # SVGF と同じく、同フレーム内の空間窓から分散を推定する
+    V = K[end]
+    varp = zeros(size(V))
+    rr = 2
+    for y in 1:size(V,1), x in 1:size(V,2)
+        vals = Float64[]
+        for qy in max(1,y-rr):min(size(V,1),y+rr), qx in max(1,x-rr):min(size(V,2),x+rr)
+            push!(vals, V[qy,qx])
+        end
+        varp[y,x] = var(vals)
+    end
     Ys = spatial2d(Y, varp)
     return mean((Y .- mu).^2), mean((Ys .- mu).^2)
 end
