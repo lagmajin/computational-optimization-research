@@ -22,6 +22,31 @@ for kind in ("const", "var")
     end
     diag_rel = maximum(abs.(d .- w.diag)) / maximum(abs.(d))
 
-    println("kind=$kind  roundtrip=$rt  symmetry=$sym  diag_rel_err=$diag_rel")
+    # new block-based level operator must equal P^T Ahat P
+    lev_err = 0.0
+    for ℓ in 0:w.J
+        M = N >> ℓ
+        v = randn(M, M, M)
+        full = zeros(N, N, N)
+        full[1:M, 1:M, 1:M] .= v
+        old = w.Ahat(full)[1:M, 1:M, 1:M]
+        new = apply_level(w, ℓ, v)
+        lev_err = max(lev_err, maximum(abs.(old .- new)))
+    end
+
+    # coarse operator: fast assembly vs P^T Ahat P by probing every unit vector
+    Ac_ref = zeros(w.K^3, w.K^3)
+    e2 = zeros(w.K, w.K, w.K)
+    full = zeros(N, N, N)
+    for idx in 1:w.K^3
+        fill!(e2, 0)
+        e2[idx] = 1
+        fill!(full, 0)
+        full[1:w.K, 1:w.K, 1:w.K] .= e2
+        Ac_ref[:, idx] = vec(w.Ahat(full)[1:w.K, 1:w.K, 1:w.K])
+    end
+    coarse_err = maximum(abs.(Ac_ref .- w.Acoarse))
+
+    println("kind=$kind  roundtrip=$rt  symmetry=$sym  diag_rel_err=$diag_rel  level_op_err=$lev_err  coarse_err=$coarse_err")
     println("  exact diag range: $(minimum(d)) .. $(maximum(d))")
 end

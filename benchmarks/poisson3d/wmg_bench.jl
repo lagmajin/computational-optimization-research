@@ -134,6 +134,59 @@ end
 # --------------------------------------------------------------------------
 # WMG V-cycle
 # --------------------------------------------------------------------------
+# Explicit coarse operator A_J = 2^{-3J} H (U^T A U) H^T. U^T A U is assembled
+# from the face coefficients: along each direction the internal faces cancel
+# and only the two boundary faces of a coarse block remain (plus the negative
+# coupling across the shared face), summed over the transverse patch.
+function assemble_coarse(N, J, K, fx, fy, fz)
+    s = 1 << J
+    n = K^3
+    ix(k, j, i) = (k * K + j) * K + i + 1
+    B = zeros(n, n)
+    for k in 0:K-1, j in 0:K-1, p in 0:K-1
+        kl = k*s+1:k*s+s
+        jl = j*s+1:j*s+s
+        left = sum(fx[kl, jl, p*s+1])
+        right = sum(fx[kl, jl, (p+1)*s+1])
+        a = ix(k, j, p)
+        B[a, a] += left + right
+        if p + 1 < K
+            b = ix(k, j, p+1)
+            B[a, b] -= right
+            B[b, a] -= right
+        end
+    end
+    for k in 0:K-1, p in 0:K-1, j in 0:K-1
+        kl = k*s+1:k*s+s
+        il = j*s+1:j*s+s
+        left = sum(fy[kl, p*s+1, il])
+        right = sum(fy[kl, (p+1)*s+1, il])
+        a = ix(k, p, j)
+        B[a, a] += left + right
+        if p + 1 < K
+            b = ix(k, p+1, j)
+            B[a, b] -= right
+            B[b, a] -= right
+        end
+    end
+    for p in 0:K-1, j in 0:K-1, i in 0:K-1
+        jl = j*s+1:j*s+s
+        il = i*s+1:i*s+s
+        left = sum(fz[p*s+1, jl, il])
+        right = sum(fz[(p+1)*s+1, jl, il])
+        a = ix(p, j, i)
+        B[a, a] += left + right
+        if p + 1 < K
+            b = ix(p+1, j, i)
+            B[a, b] -= right
+            B[b, a] -= right
+        end
+    end
+    # The coarse block holds V_J scaling coefficients (the transform stops at
+    # level J), so there is no further transform inside it: A_J = 2^{-3J} B.
+    return (2.0^(-3J)) .* B
+end
+
 function make_wmg(a; nu=2, omega=2 / 3)
     N = size(a, 1)
     J = max(1, round(Int, log2(N)) - 2)
@@ -142,15 +195,22 @@ function make_wmg(a; nu=2, omega=2 / 3)
     A = v -> apply_A(v, fx, fy, fz)
     Ahat = v -> haar3!(A(haar3!(copy(v); inverse=true, levels=J)); levels=J)
     diag = diagonal_hat(a, N, J)
-    return (N=N, J=J, K=K, Ahat=Ahat, diag=diag, nu=nu, omega=omega)
+    Ac = assemble_coarse(N, J, K, fx, fy, fz)
+    return (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac)
 end
 
+# A_j = S_j^T A S_j where S_j maps level-j wavelet coefficients to the physical
+# field (piecewise constant on 2^j blocks). expand = inverse Haar inside the
+# block + upsample; restrict = block sum + forward Haar.
 function apply_level(w, ℓ, v)
+    s = 1 << ℓ
     M = w.N >> ℓ
-    full = zeros(w.N, w.N, w.N)
-    full[1:M, 1:M, 1:M] .= v
-    res = w.Ahat(full)
-    return res[1:M, 1:M, 1:M]
+    blockavg = haar3!(copy(v); inverse=true, levels=w.J - ℓ)
+    field = repeat(blockavg, inner=(s, s, s))
+    Afield = w.A(field)
+    sums = dropdims(sum(sum(sum(reshape(Afield, s, M, s, M, s, M), dims=1), dims=3), dims=5),
+                    dims=(1, 3, 5))
+    return haar3!(sums .* (2.0^(-3ℓ)); levels=w.J - ℓ)
 end
 
 function smooth_details!(u, rhs, ℓ, w, nu)
@@ -169,12 +229,7 @@ end
 function vcycle!(u, rhs, ℓ, w)
     M = w.N >> ℓ
     if M <= w.K
-        for _ in 1:60
-            Au = apply_level(w, ℓ, u)
-            @inbounds for k in 1:M, j in 1:M, i in 1:M
-                u[i, j, k] += w.omega * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
-            end
-        end
+        u .= reshape(w.Acoarse \ vec(rhs), M, M, M)
         return
     end
     half = M >> 1
@@ -196,7 +251,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter)
+function run_wmg(N, kind, frames, tol, maxiter; nu=2)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -208,7 +263,7 @@ function run_wmg(N, kind, frames, tol, maxiter)
         b = apply_A(exact_solution(N, frame), fx, fy, fz)
         apply = v -> apply_A(v, fx, fy, fz)
         invd = 1.0 ./ diagonal(fx, fy, fz)
-        w = make_wmg(a; nu=2)
+        w = make_wmg(a; nu=nu)
         for (name, pre) in (("cg", identity), ("pcg", r -> invd .* r), ("wmg", r -> wmg_precond(r, w)))
             x0 = zeros(N, N, N)
             x, it, _ = cg(b, apply, pre, x0, tol, maxiter)
@@ -228,7 +283,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter = 30, 1e-6, 1000
+    frames, tol, maxiter, nu = 30, 1e-6, 1000, 2
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
@@ -246,13 +301,15 @@ function main()
             tol = parse(Float64, ARGS[i+1]); i += 2
         elseif key == "--maxiter"
             maxiter = parse(Int, ARGS[i+1]); i += 2
+        elseif key == "--nu"
+            nu = parse(Int, ARGS[i+1]); i += 2
         else
             error("unknown argument $key")
         end
     end
     for N in Ns
-        rows = run_wmg(N, kind, frames, tol, maxiter)
-        println("\n== N=$N coeff=$kind tol=$tol frames=$frames")
+        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu)
+        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu")
         println("| method | init | mean | median | max | total |")
         println("|---|---|---|---|---|---|")
         for m in ("cg", "pcg", "wmg"), lab in ("zero", "warm")
