@@ -106,8 +106,41 @@ int countSoA(SpheresSoA& s, double ox, double oy, double oz,
     return hits;
 }
 
-int main(int argc, char** argv) {
-    int R = argc > 1 ? atoi(argv[1]) : 20000;
+// Leaf-access mode: one contiguous leaf of L spheres at a random base index.
+int countSoARange(SpheresSoA& s, int base, int len, double ox, double oy, double oz,
+                  double dx, double dy, double dz) {
+    __m256d vox = _mm256_set1_pd(ox), voy = _mm256_set1_pd(oy), voz = _mm256_set1_pd(oz);
+    __m256d vdx = _mm256_set1_pd(dx), vdy = _mm256_set1_pd(dy), vdz = _mm256_set1_pd(dz);
+    int hits = 0;
+    for (int i = base; i < base + len; i += 4) {
+        __m256d cx = _mm256_loadu_pd(&s.x[i]);
+        __m256d cy = _mm256_loadu_pd(&s.y[i]);
+        __m256d cz = _mm256_loadu_pd(&s.z[i]);
+        __m256d rr = _mm256_mul_pd(_mm256_loadu_pd(&s.r[i]), _mm256_loadu_pd(&s.r[i]));
+        hits += _mm_popcnt_u32((unsigned)_mm256_movemask_pd(hit4(vox, voy, voz, vdx, vdy, vdz, cx, cy, cz, rr)));
+    }
+    return hits;
+}
+
+template <int W>
+int countAoSoARange(SpheresAoSoA<W>& s, int base, int len, double ox, double oy, double oz,
+                    double dx, double dy, double dz) {
+    __m256d vox = _mm256_set1_pd(ox), voy = _mm256_set1_pd(oy), voz = _mm256_set1_pd(oz);
+    __m256d vdx = _mm256_set1_pd(dx), vdy = _mm256_set1_pd(dy), vdz = _mm256_set1_pd(dz);
+    int hits = 0;
+    int q0 = base % W;
+    const double* p = s.base(base / W);
+    for (int q = q0; q < q0 + len; q += 4) {
+        __m256d cx = _mm256_loadu_pd(p + q);
+        __m256d cy = _mm256_loadu_pd(p + W + q);
+        __m256d cz = _mm256_loadu_pd(p + 2 * W + q);
+        __m256d rr = _mm256_mul_pd(_mm256_loadu_pd(p + 3 * W + q), _mm256_loadu_pd(p + 3 * W + q));
+        hits += _mm_popcnt_u32((unsigned)_mm256_movemask_pd(hit4(vox, voy, voz, vdx, vdy, vdz, cx, cy, cz, rr)));
+    }
+    return hits;
+}
+
+int main(int argc, char** argv) {    int R = argc > 1 ? atoi(argv[1]) : 20000;
     int S = argc > 2 ? atoi(argv[2]) : 512;
     int reps = argc > 3 ? atoi(argv[3]) : 5;
 
@@ -178,5 +211,48 @@ int main(int argc, char** argv) {
     printf("| AVX2 AoSoA%d (4 spheres) | %.3f | %.3f | %lld |\n", AW, simdAoSoA.first, simdAoSoA.first * 1e6 / pairs, simdAoSoA.second);
     bool same = scalar.second == simdSoA.second && scalar.second == simdAoSoA.second;
     printf("hit counts agree: %s\n", same ? "yes" : "NO");
-    return same ? 0 : 1;
+    if (!same) return 1;
+
+    if (argc > 4 && std::string(argv[4]) == "leaf") {
+        const int L = 8;
+        int leaves = S / L;
+        std::vector<int> bases(R);
+        for (int i = 0; i < R; i++) bases[i] = int(rng() % leaves) * L;
+        auto runLeaf = [&](auto fn) {
+            double best = 1e300;
+            long long hits = 0;
+            for (int rep = 0; rep < reps; rep++) {
+                auto t0 = std::chrono::steady_clock::now();
+                hits = 0;
+                for (int i = 0; i < R; i++) hits += fn(bases[i], i);
+                double dt = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - t0).count();
+                if (dt < best) best = dt;
+            }
+            return std::pair<double, long long>(best, hits);
+        };
+        auto ls = runLeaf([&](int b, int i) {
+            int h = 0;
+            for (int q = 0; q < L; q++)
+                h += hitScalar(aos[b + q], oxs[i], oys[i], ozs[i], dxs[i], dys[i], dzs[i]);
+            return h;
+        });
+        auto lv = runLeaf([&](int b, int i) {
+            return countSoARange(soa, b, L, oxs[i], oys[i], ozs[i], dxs[i], dys[i], dzs[i]);
+        });
+        auto la = runLeaf([&](int b, int i) {
+            return countAoSoARange<AW>(aosoa, b, L, oxs[i], oys[i], ozs[i], dxs[i], dys[i], dzs[i]);
+        });
+        double leafPairs = double(R) * L;
+        printf("\nleaf mode: L=%d rays=%d spheres=%d repeats=%d\n", L, R, S, reps);
+        printf("| variant | ms | ns/pair | hits |\n");
+        printf("|---|---:|---:|---:|\n");
+        printf("| scalar AoS | %.3f | %.3f | %lld |\n", ls.first, ls.first * 1e6 / leafPairs, ls.second);
+        printf("| AVX2 SoA | %.3f | %.3f | %lld |\n", lv.first, lv.first * 1e6 / leafPairs, lv.second);
+        printf("| AVX2 AoSoA%d | %.3f | %.3f | %lld |\n", AW, la.first, la.first * 1e6 / leafPairs, la.second);
+        bool leafSame = ls.second == lv.second && ls.second == la.second;
+        printf("leaf hit counts agree: %s\n", leafSame ? "yes" : "NO");
+        if (!leafSame) return 1;
+    }
+    return 0;
 }
