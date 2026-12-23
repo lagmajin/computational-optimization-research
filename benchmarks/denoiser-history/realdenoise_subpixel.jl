@@ -46,7 +46,22 @@ function spatial2d(Y, varp, radius=2, k=4.0)
     return Z
 end
 
-function run(scheme, kf=4.0)
+function spatial2d_lap(Y, varp, radius=2, k=1.0)
+    Z = copy(Y)
+    ny, nx = size(Y)
+    for y in 1:ny, x in 1:nx
+        num = 0.0; den = 0.0
+        sig = k * sqrt(max(varp[y, x], 1e-6))
+        for qy in max(1, y-radius):min(ny, y+radius), qx in max(1, x-radius):min(nx, x+radius)
+            wgt = exp(-abs(Y[y, x] - Y[qy, qx]) / sig)
+            num += wgt * Y[qy, qx]; den += wgt
+        end
+        Z[y, x] = num / den
+    end
+    return Z
+end
+
+function run(scheme, kf=4.0, mode=:gauss)
     Y = copy(K[1]); h = ones(Int, size(Y))
     Kh = [[K[1][y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
     Yh = [[Y[y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
@@ -89,7 +104,7 @@ function run(scheme, kf=4.0)
         end
         varp[y,x] = var(vals)
     end
-    Ys = spatial2d(Y, varp, 2, kf)
+    Ys = mode == :gauss ? spatial2d(Y, varp, 2, kf) : spatial2d_lap(Y, varp, 2, kf)
     return mean((Y .- mu).^2), mean((Ys .- mu).^2)
 end
 println("| scheme | MSE（時間のみ） | MSE（+分散ガイド空間） |"); println("|---|---:|---:|")
@@ -104,6 +119,13 @@ println("|---|---:|---:|---:|---:|---:|")
 for s in (:fixed, :svgf, :nrd, :adaptive)
     vals = [run(s, k)[2] for k in (0.25, 1.0, 4.0, 16.0, 64.0)]
     @printf("| %s | %.5f | %.5f | %.5f | %.5f | %.5f |\n", s, vals...)
+end
+println("
+| scheme | lap k=0.5 | lap k=1 | lap k=2 |")
+println("|---|---:|---:|---:|")
+for s in (:fixed, :svgf, :nrd, :adaptive)
+    vals = [run(s, k, :lap)[2] for k in (0.5, 1.0, 2.0)]
+    @printf("| %s | %.5f | %.5f | %.5f |\n", s, vals...)
 end
 @assert res[:adaptive] < res[:fixed]
 @assert res[:adaptive] < res[:none]
