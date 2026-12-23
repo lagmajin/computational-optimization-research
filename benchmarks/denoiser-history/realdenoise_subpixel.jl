@@ -31,6 +31,21 @@ frames = [readpfm(joinpath(dir, "frame_$(s).pfm")) for s in (11,22,33,44,55,66)]
 T = length(frames); v = 1.7
 mu = shiftimg(ref, v*(T-1))
 K = [shiftimg(frames[t], v*(t-1)) for t in 1:T]
+function spatial2d(Y, varp, radius=2, k=4.0)
+    Z = copy(Y)
+    ny, nx = size(Y)
+    for y in 1:ny, x in 1:nx
+        num = 0.0; den = 0.0
+        sig2 = k * max(varp[y, x], 1e-6)
+        for qy in max(1, y-radius):min(ny, y+radius), qx in max(1, x-radius):min(nx, x+radius)
+            wgt = exp(-(Y[y, x] - Y[qy, qx])^2 / (2 * sig2))
+            num += wgt * Y[qy, qx]; den += wgt
+        end
+        Z[y, x] = num / den
+    end
+    return Z
+end
+
 function run(scheme)
     Y = copy(K[1]); h = ones(Int, size(Y))
     Kh = [[K[1][y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
@@ -63,13 +78,16 @@ function run(scheme)
             Y[y,x] = (1-beta)*k + beta*Yc[y,x]
         end
     end
-    mean((Y .- mu).^2)
+    varp = [var(K[t][y, x] for t in 1:T) for y in 1:size(Y,1), x in 1:size(Y,2)]
+    Ys = spatial2d(Y, varp)
+    return mean((Y .- mu).^2), mean((Ys .- mu).^2)
 end
-println("| scheme | MSE |"); println("|---|---:|")
+println("| scheme | MSE（時間のみ） | MSE（+分散ガイド空間） |"); println("|---|---:|---:|")
 res = Dict(); res[:none] = mean((K[end] .- mu).^2)
-@printf("| none | %.5f |\n", res[:none])
+@printf("| none | %.5f | - |\n", res[:none])
 for s in (:fixed, :svgf, :nrd, :adaptive)
-    res[s] = run(s); @printf("| %s | %.5f |\n", s, res[s])
+    r1, r2 = run(s); res[s] = r1; res[Symbol(string(s) * "_sp")] = r2
+    @printf("| %s | %.5f | %.5f |\n", s, r1, r2)
 end
 @assert res[:adaptive] < res[:fixed]
 @assert res[:adaptive] < res[:none]
