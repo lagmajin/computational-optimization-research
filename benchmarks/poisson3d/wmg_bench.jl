@@ -187,7 +187,7 @@ function assemble_coarse(N, J, K, fx, fy, fz)
     return (2.0^(-3J)) .* B
 end
 
-function make_wmg(a; nu=2, omega=1 / 2)
+function make_wmg(a; nu=2, omega=1 / 2, int_mode=:fp, reconvert=false)
     N = size(a, 1)
     J = max(1, round(Int, log2(N)) - 2)
     K = N >> J
@@ -197,7 +197,12 @@ function make_wmg(a; nu=2, omega=1 / 2)
     diag = diagonal_hat(a, N, J)
     Ac = assemble_coarse(N, J, K, fx, fy, fz)
     levels = [coarse_faces(fx, fy, fz, ℓ, N) for ℓ in 0:J]
-    return (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac, levels=levels)
+    qmax = int_mode === :int16 ? Float64(2^15 - 1) :
+           int_mode === :int32 ? Float64(2^31 - 1) :
+           int_mode === :int64 ? Float64(2^62) : 0.0
+    return (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac,
+            levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
+            qmax=qmax, roundings=Ref(0), reconvert=reconvert)
 end
 
 # Patch-summed face coefficients at scale s = 2^level: the coarse face value is
@@ -247,6 +252,19 @@ function smooth_details!(u, rhs, ℓ, w, nu)
                 u[i, j, k] += w.omega * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
             end
         end
+        # Fixed-point carry-over of the smoothed state at the finest level.
+        if w.int_mode != :fp && ℓ == 0
+            m = maximum(abs, u)
+            s = w.int_scale[]
+            if s == 0.0 || m > s * w.qmax
+                s = m / w.qmax
+                w.int_scale[] = s
+                w.rescales[] += 1
+            end
+            q = clamp.(round.(Int, u ./ s), -Int(w.qmax), Int(w.qmax))
+            u .= q .* s
+            w.roundings[] += 1
+        end
     end
 end
 
@@ -266,6 +284,7 @@ function vcycle!(u, rhs, ℓ, w)
 end
 
 function wmg_precond(r, w)
+    w.int_mode != :fp && w.reconvert && (w.int_scale[] = 0.0)
     rhs = haar3!(copy(r); levels=w.J)
     u = zeros(w.N, w.N, w.N)
     vcycle!(u, rhs, 0, w)
