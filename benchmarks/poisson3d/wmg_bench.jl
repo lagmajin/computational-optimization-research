@@ -200,9 +200,28 @@ function make_wmg(a; nu=2, omega=1 / 2, int_mode=:fp, reconvert=false)
     qmax = int_mode === :int16 ? Float64(2^15 - 1) :
            int_mode === :int32 ? Float64(2^31 - 1) :
            int_mode === :int64 ? Float64(2^62) : 0.0
-    return (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac,
-            levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
-            qmax=qmax, roundings=Ref(0), reconvert=reconvert)
+    w = (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac,
+         levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
+         qmax=qmax, roundings=Ref(0), reconvert=reconvert, omegas=fill(omega, J + 1))
+    if omega == :auto
+        omegas = [2 / (3 * estimate_lmax(w, ℓ)) for ℓ in 0:J]
+        w = merge(w, (omegas=omegas,))
+    end
+    return w
+end
+
+# Power iteration on D^{-1} A_j to bound the smoothing eigenvalue.
+function estimate_lmax(w, ℓ; iters=8)
+    M = w.N >> ℓ
+    d = w.diag[1:M, 1:M, 1:M]
+    x = randn(M, M, M)
+    x ./= norm(x)
+    for _ in 1:iters
+        y = apply_level(w, ℓ, x) ./ d
+        x = y ./ norm(y)
+    end
+    y = apply_level(w, ℓ, x) ./ d
+    return dot(x, y)
 end
 
 # Patch-summed face coefficients at scale s = 2^level: the coarse face value is
@@ -245,11 +264,12 @@ end
 function smooth_details!(u, rhs, ℓ, w, nu)
     M = w.N >> ℓ
     half = M >> 1
+    om = w.omegas[ℓ+1]
     for _ in 1:nu
         Au = apply_level(w, ℓ, u)
         @inbounds for k in 1:M, j in 1:M, i in 1:M
             if i > half || j > half || k > half
-                u[i, j, k] += w.omega * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
+                u[i, j, k] += om * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
             end
         end
         # Fixed-point carry-over of the smoothed state at the finest level.
@@ -294,7 +314,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=2)
+function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=1/2)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -306,7 +326,7 @@ function run_wmg(N, kind, frames, tol, maxiter; nu=2)
         b = apply_A(exact_solution(N, frame), fx, fy, fz)
         apply = v -> apply_A(v, fx, fy, fz)
         invd = 1.0 ./ diagonal(fx, fy, fz)
-        w = make_wmg(a; nu=nu)
+        w = make_wmg(a; nu=nu, omega=omega)
         for (name, pre) in (("cg", identity), ("pcg", r -> invd .* r), ("wmg", r -> wmg_precond(r, w)))
             x0 = zeros(N, N, N)
             x, it, _ = cg(b, apply, pre, x0, tol, maxiter)
@@ -331,7 +351,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter, nu = 30, 1e-6, 1000, 2
+    frames, tol, maxiter, nu, omega = 30, 1e-6, 1000, 2, 1/2
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
@@ -351,13 +371,15 @@ function main()
             maxiter = parse(Int, ARGS[i+1]); i += 2
         elseif key == "--nu"
             nu = parse(Int, ARGS[i+1]); i += 2
+        elseif key == "--omega"
+            v = ARGS[i+1]; omega = v == "auto" ? :auto : parse(Float64, v); i += 2
         else
             error("unknown argument $key")
         end
     end
     for N in Ns
-        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu)
-        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu")
+        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu, omega=omega)
+        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu omega=$omega")
         println("| method | init | mean | median | max | total |")
         println("|---|---|---|---|---|---|")
         for m in ("cg", "pcg", "wmg"), lab in ("zero", "warm")
