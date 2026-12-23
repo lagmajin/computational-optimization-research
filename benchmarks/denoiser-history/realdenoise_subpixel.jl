@@ -46,7 +46,7 @@ function spatial2d(Y, varp, radius=2, k=4.0)
     return Z
 end
 
-function run(scheme, k=4.0)
+function run(scheme, kf=4.0)
     Y = copy(K[1]); h = ones(Int, size(Y))
     Kh = [[K[1][y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
     Yh = [[Y[y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
@@ -89,7 +89,7 @@ function run(scheme, k=4.0)
         end
         varp[y,x] = var(vals)
     end
-    Ys = spatial2d(Y, varp, 2, k)
+    Ys = spatial2d(Y, varp, 2, kf)
     return mean((Y .- mu).^2), mean((Ys .- mu).^2)
 end
 println("| scheme | MSE（時間のみ） | MSE（+分散ガイド空間） |"); println("|---|---:|---:|")
