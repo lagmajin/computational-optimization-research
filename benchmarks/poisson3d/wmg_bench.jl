@@ -328,7 +328,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=0.35)
+function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=0.5)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -343,14 +343,14 @@ function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=0.35)
         w = make_wmg(a; nu=nu, omega=omega)
         for (name, pre) in (("cg", identity), ("pcg", r -> invd .* r), ("wmg", r -> wmg_precond(r, w)))
             x0 = zeros(N, N, N)
-            x, it, _ = cg(b, apply, pre, x0, tol, maxiter)
+            x, it, _ = name == "wmg" ? cg_safe(b, apply, pre, x0, tol, maxiter, w) : cg(b, apply, pre, x0, tol, maxiter)
             push!(rows[name * "_zero"], it)
             if prev[name] !== nothing
                 tmin = Inf
                 itw = 0
                 for _ in 1:3
                     t0 = time_ns()
-                    _, itw, _ = cg(b, apply, pre, prev[name], tol, maxiter)
+                    _, itw, _ = name == "wmg" ? cg_safe(b, apply, pre, prev[name], tol, maxiter, w) : cg(b, apply, pre, prev[name], tol, maxiter)
                     tmin = min(tmin, (time_ns() - t0) / 1e9)
                 end
                 push!(rows[name * "_warm"], itw)
@@ -365,7 +365,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter, nu, omega = 30, 1e-6, 1000, 2, 0.35
+    frames, tol, maxiter, nu, omega = 30, 1e-6, 1000, 2, 0.5
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
