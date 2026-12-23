@@ -211,17 +211,28 @@ function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0)
     return w
 end
 
-# Power iteration on D^{-1} A_j to bound the smoothing eigenvalue.
+# Power iteration on D^{-1} A_j restricted to the detail subspace (the only
+# part the smoother touches), to bound the smoothing eigenvalue.
+function mask_details!(x, half)
+    for k in axes(x, 1), j in axes(x, 2), i in axes(x, 3)
+        if !(i > half || j > half || k > half)
+            x[i, j, k] = 0.0
+        end
+    end
+    return x
+end
+
 function estimate_lmax(w, ℓ; iters=8)
     M = w.N >> ℓ
+    half = M >> 1
     d = w.diag[1:M, 1:M, 1:M]
-    x = randn(M, M, M)
+    x = mask_details!(randn(M, M, M), half)
     x ./= norm(x)
     for _ in 1:iters
-        y = apply_level(w, ℓ, x) ./ d
+        y = mask_details!(apply_level(w, ℓ, x) ./ d, half)
         x = y ./ norm(y)
     end
-    y = apply_level(w, ℓ, x) ./ d
+    y = mask_details!(apply_level(w, ℓ, x) ./ d, half)
     return dot(x, y)
 end
 
