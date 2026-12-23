@@ -38,6 +38,7 @@ function fgmres(b, apply, pre, x0, tol, maxiter, m)
                 w .-= H[i, j] .* V[i]
             end
             H[j+1, j] = norm(w)
+            hnorm = H[j+1, j]
             for i in 1:j-1
                 t = cs[i] * H[i, j] + sn[i] * H[i+1, j]
                 H[i+1, j] = -sn[i] * H[i, j] + cs[i] * H[i+1, j]
@@ -52,10 +53,10 @@ function fgmres(b, apply, pre, x0, tol, maxiter, m)
             g[j] = cs[j] * g[j]
             it_total += 1
             k_used = j
-            if abs(g[j+1]) / nb < tol || it_total >= maxiter || H[j+1, j] == 0.0
+            if abs(g[j+1]) / nb < tol || it_total >= maxiter || hnorm == 0.0
                 break
             end
-            push!(V, w ./ H[j+1, j])
+            push!(V, w ./ hnorm)
         end
         y = H[1:k_used, 1:k_used] \ g[1:k_used]
         for i in 1:k_used
