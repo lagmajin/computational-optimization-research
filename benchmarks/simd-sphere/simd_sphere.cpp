@@ -140,6 +140,18 @@ int countAoSoARange(SpheresAoSoA<W>& s, int base, int len, double ox, double oy,
     return hits;
 }
 
+// Ray packet: 4 rays x 1 sphere, rays in SoA.
+int countRays4(const double* ox, const double* oy, const double* oz,
+               const double* dx, const double* dy, const double* dz,
+               const Sphere& s) {
+    __m256d vox = _mm256_loadu_pd(ox), voy = _mm256_loadu_pd(oy), voz = _mm256_loadu_pd(oz);
+    __m256d vdx = _mm256_loadu_pd(dx), vdy = _mm256_loadu_pd(dy), vdz = _mm256_loadu_pd(dz);
+    __m256d cx = _mm256_set1_pd(s.x), cy = _mm256_set1_pd(s.y), cz = _mm256_set1_pd(s.z);
+    __m256d rr = _mm256_set1_pd(s.r * s.r);
+    __m256d ok = hit4(vox, voy, voz, vdx, vdy, vdz, cx, cy, cz, rr);
+    return _mm_popcnt_u32((unsigned)_mm256_movemask_pd(ok));
+}
+
 int main(int argc, char** argv) {    int R = argc > 1 ? atoi(argv[1]) : 20000;
     int S = argc > 2 ? atoi(argv[2]) : 512;
     int reps = argc > 3 ? atoi(argv[3]) : 5;
@@ -201,6 +213,21 @@ int main(int argc, char** argv) {    int R = argc > 1 ? atoi(argv[1]) : 20000;
     });
     auto simdSoA = run([&](int i) { return countSoA(soa, oxs[i], oys[i], ozs[i], dxs[i], dys[i], dzs[i]); });
     auto simdAoSoA = run([&](int i) { return countAoSoA<AW>(aosoa, oxs[i], oys[i], ozs[i], dxs[i], dys[i], dzs[i]); });
+    auto packet = [&]() {
+        double best = 1e300;
+        long long hits = 0;
+        for (int rep = 0; rep < reps; rep++) {
+            auto t0 = std::chrono::steady_clock::now();
+            hits = 0;
+            for (int i = 0; i + 4 <= R; i += 4)
+                for (int j = 0; j < S; j++)
+                    hits += countRays4(&oxs[i], &oys[i], &ozs[i], &dxs[i], &dys[i], &dzs[i], aos[j]);
+            double dt = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - t0).count();
+            if (dt < best) best = dt;
+        }
+        return std::pair<double, long long>(best, hits);
+    }();
 
     double pairs = double(R) * S;
     printf("rays=%d spheres=%d repeats=%d\n", R, S, reps);
@@ -209,6 +236,7 @@ int main(int argc, char** argv) {    int R = argc > 1 ? atoi(argv[1]) : 20000;
     printf("| scalar AoS | %.3f | %.3f | %lld |\n", scalar.first, scalar.first * 1e6 / pairs, scalar.second);
     printf("| AVX2 SoA (4 spheres) | %.3f | %.3f | %lld |\n", simdSoA.first, simdSoA.first * 1e6 / pairs, simdSoA.second);
     printf("| AVX2 AoSoA%d (4 spheres) | %.3f | %.3f | %lld |\n", AW, simdAoSoA.first, simdAoSoA.first * 1e6 / pairs, simdAoSoA.second);
+    printf("| AVX2 4 rays x 1 sphere (ray SoA) | %.3f | %.3f | %lld |\n", packet.first, packet.first * 1e6 / pairs, packet.second);
     bool same = scalar.second == simdSoA.second && scalar.second == simdAoSoA.second;
     printf("hit counts agree: %s\n", same ? "yes" : "NO");
     if (!same) return 1;
