@@ -46,7 +46,7 @@ function spatial2d(Y, varp, radius=2, k=4.0)
     return Z
 end
 
-function run(scheme)
+function run(scheme, k=4.0)
     Y = copy(K[1]); h = ones(Int, size(Y))
     Kh = [[K[1][y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
     Yh = [[Y[y,x]] for y in 1:size(Y,1), x in 1:size(Y,2)]
@@ -89,7 +89,7 @@ function run(scheme)
         end
         varp[y,x] = var(vals)
     end
-    Ys = spatial2d(Y, varp)
+    Ys = spatial2d(Y, varp, 2, k)
     return mean((Y .- mu).^2), mean((Ys .- mu).^2)
 end
 println("| scheme | MSE（時間のみ） | MSE（+分散ガイド空間） |"); println("|---|---:|---:|")
@@ -98,6 +98,12 @@ res = Dict(); res[:none] = mean((K[end] .- mu).^2)
 for s in (:fixed, :svgf, :nrd, :adaptive)
     r1, r2 = run(s); res[s] = r1; res[Symbol(string(s) * "_sp")] = r2
     @printf("| %s | %.5f | %.5f |\n", s, r1, r2)
+end
+println("\n| scheme | k=0.25 | k=1 | k=4 | k=16 | k=64 |")
+println("|---|---:|---:|---:|---:|---:|")
+for s in (:fixed, :svgf, :nrd, :adaptive)
+    vals = [run(s, k)[2] for k in (0.25, 1.0, 4.0, 16.0, 64.0)]
+    @printf("| %s | %.5f | %.5f | %.5f | %.5f | %.5f |\n", s, vals...)
 end
 @assert res[:adaptive] < res[:fixed]
 @assert res[:adaptive] < res[:none]
