@@ -187,7 +187,7 @@ function assemble_coarse(N, J, K, fx, fy, fz)
     return (2.0^(-3J)) .* B
 end
 
-function make_wmg(a; nu=2, omega=1 / 2, int_mode=:fp, reconvert=false)
+function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false)
     N = size(a, 1)
     J = max(1, round(Int, log2(N)) - 2)
     K = N >> J
@@ -314,7 +314,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=1/2)
+function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=0.35)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -351,7 +351,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter, nu, omega = 30, 1e-6, 1000, 2, 1/2
+    frames, tol, maxiter, nu, omega = 30, 1e-6, 1000, 2, 0.35
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
