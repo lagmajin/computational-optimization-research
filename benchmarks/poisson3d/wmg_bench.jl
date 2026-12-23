@@ -85,10 +85,9 @@ function coord_level(r0, N, J)
     return round(Int, log2(N)) - 1 - floor(Int, log2(r0))
 end
 
-function level_energy(N, level, J)
+function level_energy(N, level, J, pos=:interior)
     s = level == J ? 2^J : 2^(level + 1)
-    nblocks = N ÷ s
-    start = (nblocks ÷ 2) * s
+    start = pos == :low ? 0 : pos == :high ? N - s : ((N ÷ s) ÷ 2) * s
     psi = zeros(N)
     m = 1 / sqrt(s)
     if level == J
@@ -108,7 +107,7 @@ function level_energy(N, level, J)
 end
 
 function diagonal_hat(a, N, J)
-    E = [level_energy(N, ℓ, J) for ℓ in 0:J]
+    E = [level_energy(N, ℓ, J, p) for ℓ in 0:J, p in (:interior, :low, :high)]
     P = zeros(N + 1, N + 1, N + 1)
     P[2:end, 2:end, 2:end] .= cumsum(cumsum(cumsum(a, dims=1), dims=2), dims=3)
     box(i0, i1, j0, j1, k0, k1) =
@@ -126,7 +125,10 @@ function diagonal_hat(a, N, J)
         stj = ℓj == J ? j * 2^J : (j - (N >> (ℓj + 1))) * 2^(ℓj + 1)
         stk = ℓk == J ? k * 2^J : (k - (N >> (ℓk + 1))) * 2^(ℓk + 1)
         avg = box(sti, sti + si, stj, stj + sj, stk, stk + sk) / (si * sj * sk)
-        d[k+1, j+1, i+1] = avg * (E[ℓi+1] + E[ℓj+1] + E[ℓk+1])
+        posi = sti == 0 ? 2 : sti + si == N ? 3 : 1
+        posj = stj == 0 ? 2 : stj + sj == N ? 3 : 1
+        posk = stk == 0 ? 2 : stk + sk == N ? 3 : 1
+        d[k+1, j+1, i+1] = avg * (E[ℓi+1, posi] + E[ℓj+1, posj] + E[ℓk+1, posk])
     end
     return max.(d, 1e-12)
 end
