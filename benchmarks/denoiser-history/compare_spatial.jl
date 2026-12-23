@@ -71,26 +71,44 @@ function spatial(Y, sigma_r=1.5, radius=2)
     return Z
 end
 
+function spatial_var(Y, varp, radius=2, k=4.0)
+    Z = copy(Y)
+    for t in 2:T, p in 1:P
+        num = 0.0; den = 0.0
+        sig2 = k * max(varp[p], 1e-6)
+        for q in max(1, p-radius):min(P, p+radius)
+            wgt = exp(-(Y[p, t] - Y[q, t])^2 / (2 * sig2))
+            num += wgt * Y[q, t]; den += wgt
+        end
+        Z[p, t] = num / den
+    end
+    return Z
+end
+
 function main()
     rng = MersenneTwister(99)
     mu = [scene(p, t) for p in 1:P, t in 1:T]
     K = mu .+ SIGMA .* randn(rng, P, T)
     delta = 0.3 .* randn(rng, P, T)
     g = [0.15 * cos(0.15 * (p + 0.05 * t)) + (abs(p + 0.05t - 16) < 1 ? 5.0 : 0.0) for p in 1:P, t in 1:T]
-    println("| scheme | MSE（時間のみ） | MSE（+空間） | エッジ近傍 MSE（時間のみ） | エッジ近傍（+空間） |")
-    println("|---|---:|---:|---:|---:|")
+    println("| scheme | MSE（時間のみ） | MSE（固定 σr） | MSE（分散ガイド） | エッジ近傍（固定） | エッジ近傍（分散ガイド） |")
+    println("|---|---:|---:|---:|---:|---:|")
     res = Dict()
     for s in (:fixed, :svgf, :nrd, :adaptive)
         Y = temporal(K, delta, g, s)
         Z = spatial(Y)
+        varp = [var(K[p, :]) for p in 1:P]
+        Z2 = spatial_var(Y, varp)
         e = mean((Y .- mu) .^ 2)
         ez = mean((Z .- mu) .^ 2)
         # エッジ (x=16) の周辺 2 画素
         edge = 15:18
         ee = mean((Y[edge, :] .- mu[edge, :]) .^ 2)
         eez = mean((Z[edge, :] .- mu[edge, :]) .^ 2)
+        ez2 = mean((Z2 .- mu) .^ 2)
+        eez2 = mean((Z2[edge, :] .- mu[edge, :]) .^ 2)
         res[s] = (e=e, ez=ez, ee=ee, eez=eez)
-        @printf("| %s | %.4f | %.4f | %.4f | %.4f |\n", s, e, ez, ee, eez)
+        @printf("| %s | %.4f | %.4f | %.4f | %.4f | %.4f |\n", s, e, ez, ez2, ee, eez2)
     end
     for s in (:fixed, :svgf, :nrd, :adaptive)
         @assert res[s].ez < res[s].e (s, res[s])
