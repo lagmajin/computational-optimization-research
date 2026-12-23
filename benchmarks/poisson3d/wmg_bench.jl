@@ -409,3 +409,34 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     main()
 end
+# CG with a safeguard for an indefinite WMG preconditioner: when r.z <= 0 the
+# smoothing weights are reduced and the search direction is restarted.
+function cg_safe(b, apply, pre, x0, tol, maxiter, w)
+    x = copy(x0)
+    r = b .- apply(x)
+    z = pre(r)
+    p = copy(z)
+    rz = dot(r, z)
+    negs = 0
+    for it in 1:maxiter
+        ap = apply(p)
+        alpha = rz / dot(p, ap)
+        x .+= alpha .* p
+        r .-= alpha .* ap
+        norm(r) / norm(b) < tol && return x, it, negs
+        z = pre(r)
+        rznew = dot(r, z)
+        if rznew <= 0
+            negs += 1
+            w.omegas .= w.omegas .* 0.7
+            z = pre(r)
+            rznew = dot(r, z)
+            p = copy(z)
+            rz = rznew
+        else
+            p = z .+ (rznew / rz) .* p
+            rz = rznew
+        end
+    end
+    return x, maxiter, negs
+end
