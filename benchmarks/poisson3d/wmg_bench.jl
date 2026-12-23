@@ -187,7 +187,7 @@ function assemble_coarse(N, J, K, fx, fy, fz)
     return (2.0^(-3J)) .* B
 end
 
-function make_wmg(a; nu=2, omega=2 / 3)
+function make_wmg(a; nu=2, omega=1 / 2)
     N = size(a, 1)
     J = max(1, round(Int, log2(N)) - 2)
     K = N >> J
@@ -196,21 +196,45 @@ function make_wmg(a; nu=2, omega=2 / 3)
     Ahat = v -> haar3!(A(haar3!(copy(v); inverse=true, levels=J)); levels=J)
     diag = diagonal_hat(a, N, J)
     Ac = assemble_coarse(N, J, K, fx, fy, fz)
-    return (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac)
+    levels = [coarse_faces(fx, fy, fz, ℓ, N) for ℓ in 0:J]
+    return (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac, levels=levels)
 end
 
-# A_j = S_j^T A S_j where S_j maps level-j wavelet coefficients to the physical
-# field (piecewise constant on 2^j blocks). expand = inverse Haar inside the
-# block + upsample; restrict = block sum + forward Haar.
-function apply_level(w, ℓ, v)
+# Patch-summed face coefficients at scale s = 2^level: the coarse face value is
+# the sum of the s x s fine faces across it.
+function coarse_faces(fx, fy, fz, ℓ, N)
     s = 1 << ℓ
+    M = N >> ℓ
+    sx = dropdims(sum(sum(reshape(fx, s, M, s, M, N + 1), dims=1), dims=3), dims=(1, 3))
+    Fx = sx[:, :, 1:s:N+1]
+    sy = dropdims(sum(sum(reshape(fy, s, M, N + 1, s, M), dims=1), dims=4), dims=(1, 4))
+    Fy = sy[:, 1:s:N+1, :]
+    sz = dropdims(sum(sum(reshape(fz, N + 1, s, M, s, M), dims=2), dims=4), dims=(2, 4))
+    Fz = sz[1:s:N+1, :, :]
+    return (Fx=Fx, Fy=Fy, Fz=Fz)
+end
+
+function apply_coarse_op(b, Fx, Fy, Fz, M)
+    out = (Fx[:, :, 1:M] .+ Fx[:, :, 2:M+1] .+
+           Fy[:, 1:M, :] .+ Fy[:, 2:M+1, :] .+
+           Fz[1:M, :, :] .+ Fz[2:M+1, :, :]) .* b
+    out[:, :, 2:M] .-= Fx[:, :, 2:M] .* b[:, :, 1:M-1]
+    out[:, :, 1:M-1] .-= Fx[:, :, 2:M] .* b[:, :, 2:M]
+    out[:, 2:M, :] .-= Fy[:, 2:M, :] .* b[:, 1:M-1, :]
+    out[:, 1:M-1, :] .-= Fy[:, 2:M, :] .* b[:, 2:M, :]
+    out[2:M, :, :] .-= Fz[2:M, :, :] .* b[1:M-1, :, :]
+    out[1:M-1, :, :] .-= Fz[2:M, :, :] .* b[2:M, :, :]
+    return out
+end
+
+# A_j = s^{-3} H_0 B_j H_0^{-1}: H_0 is the transform inside the M-block and
+# B_j is the 7-point operator with patch-summed faces, applied in O(M^3).
+function apply_level(w, ℓ, v)
     M = w.N >> ℓ
-    blockavg = haar3!(copy(v); inverse=true, levels=w.J - ℓ)
-    field = repeat(blockavg, inner=(s, s, s))
-    Afield = w.A(field)
-    sums = dropdims(sum(sum(sum(reshape(Afield, s, M, s, M, s, M), dims=1), dims=3), dims=5),
-                    dims=(1, 3, 5))
-    return haar3!(sums .* (2.0^(-3ℓ)); levels=w.J - ℓ)
+    lev = w.levels[ℓ+1]
+    b = haar3!(copy(v); inverse=true, levels=w.J - ℓ)
+    t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
+    return haar3!(t; levels=w.J - ℓ)
 end
 
 function smooth_details!(u, rhs, ℓ, w, nu)
@@ -269,10 +293,15 @@ function run_wmg(N, kind, frames, tol, maxiter; nu=2)
             x, it, _ = cg(b, apply, pre, x0, tol, maxiter)
             push!(rows[name * "_zero"], it)
             if prev[name] !== nothing
-                t0 = time_ns()
-                _, itw, _ = cg(b, apply, pre, prev[name], tol, maxiter)
+                tmin = Inf
+                itw = 0
+                for _ in 1:3
+                    t0 = time_ns()
+                    _, itw, _ = cg(b, apply, pre, prev[name], tol, maxiter)
+                    tmin = min(tmin, (time_ns() - t0) / 1e9)
+                end
                 push!(rows[name * "_warm"], itw)
-                name == "wmg" && push!(rows["wmg_time"], (time_ns() - t0) / 1e9)
+                name == "wmg" && push!(rows["wmg_time"], tmin)
             end
             prev[name] = x
         end
