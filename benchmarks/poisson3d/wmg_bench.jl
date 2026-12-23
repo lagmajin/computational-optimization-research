@@ -187,7 +187,7 @@ function assemble_coarse(N, J, K, fx, fy, fz)
     return (2.0^(-3J)) .* B
 end
 
-function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0)
+function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0, omega_scale=1.0)
     N = size(a, 1)
     J = max(1, round(Int, log2(N)) - 2 - joffset)
     K = N >> J
@@ -205,7 +205,7 @@ function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0)
          levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
          qmax=qmax, roundings=Ref(0), reconvert=reconvert, omegas=fill(omega, J + 1))
     if omega == :auto
-        omegas = [2 / (3 * estimate_lmax(w, ℓ)) for ℓ in 0:J]
+        omegas = [omega_scale * 2 / (3 * estimate_lmax(w, ℓ)) for ℓ in 0:J]
         w = merge(w, (omegas=omegas,))
     end
     return w
