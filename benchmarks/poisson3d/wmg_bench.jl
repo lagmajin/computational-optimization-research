@@ -282,13 +282,49 @@ function apply_coarse_op(b, Fx, Fy, Fz, M)
 end
 
 # A_j = s^{-3} H_0 B_j H_0^{-1}: H_0 is the transform inside the M-block and
-# B_j is the 7-point operator with patch-summed faces, applied in O(M^3).
-function apply_level(w, ℓ, v)
+# B_j is the 7-point operator with patch-summed faces, applied at O(M^3).
+function apply_level(w, ℓ, u)
     M = w.N >> ℓ
     lev = w.levels[ℓ+1]
-    b = haar3!(copy(v); inverse=true, levels=w.J - ℓ)
+    b = haar3!(copy(u); inverse=true, levels=w.J - ℓ)
     t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
     return haar3!(t; levels=w.J - ℓ)
+end
+
+# Stage-1 low-pass along each axis of an M^3 array -> (M/2)^3.
+function lowpass3(t)
+    M = size(t, 1); half = M >> 1
+    L1 = Array{Float64}(undef, half, M, M)
+    @inbounds for c in 1:M, b in 1:M, a in 1:half
+        L1[a, b, c] = (t[2a-1, b, c] + t[2a, b, c]) * ISQRT2
+    end
+    L2 = Array{Float64}(undef, half, half, M)
+    @inbounds for c in 1:M, b in 1:half, a in 1:half
+        L2[a, b, c] = (L1[a, 2b-1, c] + L1[a, 2b, c]) * ISQRT2
+    end
+    L3 = Array{Float64}(undef, half, half, half)
+    @inbounds for c in 1:half, b in 1:half, a in 1:half
+        L3[a, b, c] = (L2[a, b, 2c-1] + L2[a, b, 2c]) * ISQRT2
+    end
+    return L3
+end
+
+# The coarse block [1:half]^3 of a levels-stage forward transform equals the
+# stage-1 low-pass in each axis followed by the remaining levels-1 stages
+# inside the half-size block (levels >= 1). Much cheaper than a full transform.
+function coarse_block_forward(t, levels)
+    C = lowpass3(t)
+    return levels == 1 ? C : haar3!(C; levels=levels-1)
+end
+
+# Only the coarse block of A_ℓ u is needed by the residual passed to the next
+# level; compute it without the full detail transform.
+function apply_level_coarse(w, ℓ, u)
+    M = w.N >> ℓ
+    lev = w.levels[ℓ+1]
+    b = haar3!(copy(u); inverse=true, levels=w.J - ℓ)
+    t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
+    return coarse_block_forward(t, w.J - ℓ)
 end
 
 function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false)
@@ -334,9 +370,9 @@ function vcycle!(u, rhs, ℓ, w)
     end
     half = M >> 1
     smooth_details!(u, rhs, ℓ, w, w.nu; first_zero=true)
-    r = rhs .- apply_level(w, ℓ, u)
+    rc = rhs[1:half, 1:half, 1:half] .- apply_level_coarse(w, ℓ, u)
     ec = zeros(half, half, half)
-    vcycle!(ec, r[1:half, 1:half, 1:half], ℓ + 1, w)
+    vcycle!(ec, rc, ℓ + 1, w)
     u[1:half, 1:half, 1:half] .+= ec
     smooth_details!(u, rhs, ℓ, w, w.nu)
 end
