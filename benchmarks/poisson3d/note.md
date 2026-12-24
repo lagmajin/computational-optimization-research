@@ -880,3 +880,28 @@ V サイクルが安くなった後の joffset=2 構成（ν=1、ゼロ初期）
 - 失敗の記録: `face_fields` を 1 ループで 3 配列同時に埋める版は N=128 で遅い（52.1→76.1 ms）。
 - 残りのセットアップ内訳（N=128）: diagonal 149 ms、face 35 ms、coarse_faces 31 ms、
   assemble 10 ms、cholesky 14 ms。N=32 は cholesky 14.6 ms が主。
+
+## 2026-12-24 FP32 V サイクル前処理（外側 CG は FP64）
+
+- `wmg_bench.jl` の V サイクルを型汎用化（`haar3!`、`diagonal_hat`、`apply_level`、`lowpass3`、`vcycle!`、`wmg_precond`）。
+  `make_wmg(..., real_type=Float32)` で面係数・対角・レベル作用素を Float32 にする。
+  粗行列 Ac / Cholesky / 粗直解は Float64 のまま（CHOLMOD は Float64）。
+  外側の CG・b・真残差・解 x は FP64 を維持。
+- precond 出力差（FP64 比）: N=64 frame0/8 で相対 2.43e−6 / 2.24e−6（maxabs 1.34e−5 / 1.76e−5）、
+  N=128 で 6.37e−6。
+- 同一プロセス A/B precond 時間（min/median）:
+
+| N | frame | FP64 | FP32 | 速度比 min / med |
+|---:|---:|---|---|---|
+| 64 | 0 | 24.7 / 26.0 ms | 16.3 / 18.1 ms | 1.52x / 1.44x |
+| 64 | 8 | 23.6 / 26.2 ms | 15.9 / 18.4 ms | 1.48x / 1.43x |
+| 128 | 0 | 366.6 / 376.2 ms | 239.6 / 249.3 ms | 1.53x / 1.51x |
+
+- 系列（可変、ν=1、joffset=2、ω=0.9）: 反復数は FP64 と完全一致 —
+  N=16 9.0、N=32 9.0、N=64 14.0（30f）、N=128 21.0（3f）、負の `r·z` は 0。
+  独立真残差の最大も同じ（≤9.15e−7 < 1e−6）。
+  ソルバ時間: N=16 0.76→0.58 s、N=32 0.91→0.80 s、N=64 21.96→20.22 s、N=128 45.1→34.5 s（1.31x）。
+- N=128 では FP64 の外側 apply_A が 144 ms に対し FP32 precond が約 240 ms となり、
+  外側作用素が相対的に大きくなった（これ以上の加速には apply_A 側も見る必要）。
+- ドライバの既定を `real_type=Float32` に更新（`--real-type float32|float64`）。
+  `make_wmg` 単体既定は Float64（selfcheck / int_bench は FP64 のまま）。

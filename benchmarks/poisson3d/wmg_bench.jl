@@ -27,7 +27,7 @@ using SparseArrays
 # --------------------------------------------------------------------------
 const ISQRT2 = 1 / sqrt(2.0)
 
-function haar1d!(v, tmp; levels)
+function haar1d!(v, tmp; levels, c)
     n = length(v)
     m = n
     for _ in 1:levels
@@ -35,8 +35,8 @@ function haar1d!(v, tmp; levels)
         @inbounds for i in 1:h
             a = v[2i-1]
             b = v[2i]
-            tmp[i] = (a + b) * ISQRT2
-            tmp[h+i] = (a - b) * ISQRT2
+            tmp[i] = (a + b) * c
+            tmp[h+i] = (a - b) * c
         end
         @inbounds for i in 1:m
             v[i] = tmp[i]
@@ -46,7 +46,7 @@ function haar1d!(v, tmp; levels)
     return v
 end
 
-function ihaar1d!(v, tmp; levels)
+function ihaar1d!(v, tmp; levels, c)
     n = length(v)
     m = 2 * (n >> levels)
     while m <= n
@@ -54,8 +54,8 @@ function ihaar1d!(v, tmp; levels)
         @inbounds for i in 1:h
             s = v[i]
             d = v[h+i]
-            tmp[2i-1] = (s + d) * ISQRT2
-            tmp[2i] = (s - d) * ISQRT2
+            tmp[2i-1] = (s + d) * c
+            tmp[2i] = (s - d) * c
         end
         @inbounds for i in 1:m
             v[i] = tmp[i]
@@ -72,10 +72,12 @@ function transform_columns!(u, inverse, levels)
     n = size(u, 1)
     rest = size(u, 2) * size(u, 3)
     m = reshape(u, n, rest)
-    tmp = Vector{Float64}(undef, n)
+    T = eltype(u)
+    tmp = Vector{T}(undef, n)
+    c = T(ISQRT2)
     for j in 1:rest
         v = view(m, :, j)
-        inverse ? ihaar1d!(v, tmp; levels) : haar1d!(v, tmp; levels)
+        inverse ? ihaar1d!(v, tmp; levels, c) : haar1d!(v, tmp; levels, c)
     end
 end
 
@@ -101,11 +103,12 @@ end
 # Per-coordinate levels/support/face indices are precomputed once; the old
 # per-voxel coord_level/log2 calls dominated setup (50 ms at N=64, 638 ms at N=128).
 function diagonal_hat(N, J, fx, fy, fz)
-    Px = zeros(N + 1, N + 1, N + 1)
+    T = eltype(fx)
+    Px = zeros(T, N + 1, N + 1, N + 1)
     Px[2:end, 2:end, :] .= cumsum(cumsum(fx, dims=1), dims=2)
-    Py = zeros(N + 1, N + 1, N + 1)
+    Py = zeros(T, N + 1, N + 1, N + 1)
     Py[2:end, :, 2:end] .= cumsum(cumsum(fy, dims=1), dims=3)
-    Pz = zeros(N + 1, N + 1, N + 1)
+    Pz = zeros(T, N + 1, N + 1, N + 1)
     Pz[:, 2:end, 2:end] .= cumsum(cumsum(fz, dims=2), dims=3)
 
     sv = Vector{Int}(undef, N)
@@ -113,8 +116,8 @@ function diagonal_hat(N, J, fx, fy, fz)
     fL = Vector{Int}(undef, N)
     fC = Vector{Int}(undef, N)
     fR = Vector{Int}(undef, N)
-    wi = Vector{Float64}(undef, N)
-    wci = Vector{Float64}(undef, N)
+    wi = Vector{T}(undef, N)
+    wci = Vector{T}(undef, N)
     for r in 0:N-1
         idx = r + 1
         l = coord_level(r, N, J)
@@ -126,11 +129,11 @@ function diagonal_hat(N, J, fx, fy, fz)
         fR[idx] = st + s + 1
         det = l != J
         fC[idx] = det ? st + (s >> 1) + 1 : st + 1
-        wi[idx] = 1.0 / s
-        wci[idx] = det ? 4.0 / s : 0.0
+        wi[idx] = T(1.0) / s
+        wci[idx] = det ? T(4.0) / s : zero(T)
     end
 
-    d = zeros(N, N, N)
+    d = zeros(T, N, N, N)
     @inbounds for k in 1:N, j in 1:N, i in 1:N
         sti = stv[i]; stj = stv[j]; stk = stv[k]
         si = sv[i]; sj = sv[j]; sk = sv[k]
@@ -223,25 +226,33 @@ function assemble_coarse(N, J, K, fx, fy, fz)
     return sparse(rows, cols, vals, n, n) * (2.0^(-3J))
 end
 
-function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0, omega_scale=1.0)
+function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0,
+                  omega_scale=1.0, real_type=Float64)
     N = size(a, 1)
     J = max(1, round(Int, log2(N)) - 2 - joffset)
     K = N >> J
-    fx, fy, fz = face_fields(a)
+    T = real_type
+    fx64, fy64, fz64 = face_fields(a)
+    if T === Float64
+        fx, fy, fz = fx64, fy64, fz64
+    else
+        fx, fy, fz = T.(fx64), T.(fy64), T.(fz64)
+    end
     A = v -> apply_A(v, fx, fy, fz)
     Ahat = v -> haar3!(A(haar3!(copy(v); inverse=true, levels=J)); levels=J)
     diag = diagonal_hat(N, J, fx, fy, fz)
-    Ac = assemble_coarse(N, J, K, fx, fy, fz)
+    Ac = assemble_coarse(N, J, K, fx64, fy64, fz64)
     facA = cholesky(Ac)
     levels = [coarse_faces(fx, fy, fz, ℓ, N) for ℓ in 0:J]
     qmax = int_mode === :int16 ? Float64(2^15 - 1) :
            int_mode === :int32 ? Float64(2^31 - 1) :
            int_mode === :int64 ? Float64(2^62) : 0.0
+    om0 = omega === :auto ? zero(T) : T(omega)
     w = (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac, facA=facA,
          levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
-         qmax=qmax, roundings=Ref(0), reconvert=reconvert, omegas=fill(omega, J + 1))
-    if omega == :auto
-        omegas = [omega_scale * 2 / (3 * estimate_lmax(w, ℓ)) for ℓ in 0:J]
+         qmax=qmax, roundings=Ref(0), reconvert=reconvert, omegas=fill(om0, J + 1))
+    if omega === :auto
+        omegas = T.([omega_scale * 2 / (3 * estimate_lmax(w, ℓ)) for ℓ in 0:J])
         w = merge(w, (omegas=omegas,))
     end
     return w
@@ -311,24 +322,26 @@ function apply_level(w, ℓ, u)
     M = w.N >> ℓ
     lev = w.levels[ℓ+1]
     b = haar3!(copy(u); inverse=true, levels=w.J - ℓ)
-    t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
+    t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* eltype(u)(2.0^(-3ℓ))
     return haar3!(t; levels=w.J - ℓ)
 end
 
 # Stage-1 low-pass along each axis of an M^3 array -> (M/2)^3.
 function lowpass3(t)
     M = size(t, 1); half = M >> 1
-    L1 = Array{Float64}(undef, half, M, M)
-    @inbounds for c in 1:M, b in 1:M, a in 1:half
-        L1[a, b, c] = (t[2a-1, b, c] + t[2a, b, c]) * ISQRT2
+    T = eltype(t)
+    c = T(ISQRT2)
+    L1 = Array{T}(undef, half, M, M)
+    @inbounds for c2 in 1:M, b in 1:M, a in 1:half
+        L1[a, b, c2] = (t[2a-1, b, c2] + t[2a, b, c2]) * c
     end
-    L2 = Array{Float64}(undef, half, half, M)
-    @inbounds for c in 1:M, b in 1:half, a in 1:half
-        L2[a, b, c] = (L1[a, 2b-1, c] + L1[a, 2b, c]) * ISQRT2
+    L2 = Array{T}(undef, half, half, M)
+    @inbounds for c2 in 1:M, b in 1:half, a in 1:half
+        L2[a, b, c2] = (L1[a, 2b-1, c2] + L1[a, 2b, c2]) * c
     end
-    L3 = Array{Float64}(undef, half, half, half)
-    @inbounds for c in 1:half, b in 1:half, a in 1:half
-        L3[a, b, c] = (L2[a, b, 2c-1] + L2[a, b, 2c]) * ISQRT2
+    L3 = Array{T}(undef, half, half, half)
+    @inbounds for c2 in 1:half, b in 1:half, a in 1:half
+        L3[a, b, c2] = (L2[a, b, 2c2-1] + L2[a, b, 2c2]) * c
     end
     return L3
 end
@@ -347,7 +360,7 @@ function level_physical(w, ℓ, u)
     M = w.N >> ℓ
     lev = w.levels[ℓ+1]
     b = haar3!(copy(u); inverse=true, levels=w.J - ℓ)
-    t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
+    t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* eltype(u)(2.0^(-3ℓ))
     return b, t
 end
 
@@ -388,8 +401,13 @@ end
 
 function vcycle!(u, rhs, ℓ, w)
     M = w.N >> ℓ
+    T = eltype(rhs)
     if M <= w.K
-        u .= reshape(w.facA \ vec(rhs), M, M, M)
+        if T === Float64
+            u .= reshape(w.facA \ vec(rhs), M, M, M)
+        else
+            u .= reshape(T.(w.facA \ Float64.(vec(rhs))), M, M, M)
+        end
         return
     end
     half = M >> 1
@@ -397,33 +415,35 @@ function vcycle!(u, rhs, ℓ, w)
     smooth_details!(u, rhs, ℓ, w, w.nu; first_zero=true)
     b, t = level_physical(w, ℓ, u)
     rc = rhs[1:half, 1:half, 1:half] .- coarse_block_forward(t, levels)
-    ec = zeros(half, half, half)
+    ec = zeros(T, half, half, half)
     vcycle!(ec, rc, ℓ + 1, w)
     u[1:half, 1:half, 1:half] .+= ec
     # physical(ec embedded) = upsample2(inverse transform of the half^3 block) * 2^{-3/2}
     cphys = levels == 1 ? ec : haar3!(copy(ec); inverse=true, levels=levels-1)
-    scale = ISQRT2 * ISQRT2 * ISQRT2
+    scale = T(ISQRT2) * T(ISQRT2) * T(ISQRT2)
     @inbounds for k in 1:M, j in 1:M, i in 1:M
         b[k, j, i] += cphys[(k+1)>>1, (j+1)>>1, (i+1)>>1] * scale
     end
     lev = w.levels[ℓ+1]
-    tnew = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
+    tnew = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* T(2.0^(-3ℓ))
     Au = haar3!(tnew; levels=levels)
     smooth_details!(u, rhs, ℓ, w, w.nu; Au_first=Au)
 end
 
 function wmg_precond(r, w)
     w.int_mode != :fp && w.reconvert && (w.int_scale[] = 0.0)
-    rhs = haar3!(copy(r); levels=w.J)
-    u = zeros(w.N, w.N, w.N)
+    T = eltype(w.diag)
+    rhs = haar3!((eltype(r) === T ? copy(r) : T.(r)); levels=w.J)
+    u = zeros(T, w.N, w.N, w.N)
     vcycle!(u, rhs, 0, w)
-    return haar3!(u; inverse=true, levels=w.J)
+    out = haar3!(u; inverse=true, levels=w.J)
+    return T === Float64 ? out : convert(Array{Float64, 3}, out)
 end
 
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=0.9, joffset=2)
+function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=0.9, joffset=2, real_type=Float32)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -435,7 +455,7 @@ function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=0.9, joffset=2)
         b = apply_A(exact_solution(N, frame), fx, fy, fz)
         apply = v -> apply_A(v, fx, fy, fz)
         invd = 1.0 ./ diagonal(fx, fy, fz)
-        w = make_wmg(a; nu=nu, omega=omega, joffset=joffset)
+        w = make_wmg(a; nu=nu, omega=omega, joffset=joffset, real_type=real_type)
         for (name, pre) in (("cg", identity), ("pcg", r -> invd .* r), ("wmg", r -> wmg_precond(r, w)))
             x0 = zeros(N, N, N)
             x, it, _ = name == "wmg" ? cg_safe(b, apply, pre, x0, tol, maxiter, w) : cg(b, apply, pre, x0, tol, maxiter)
@@ -461,6 +481,7 @@ function main()
     Ns = [8, 16]
     kind = "const"
     frames, tol, maxiter, nu, omega, joffset = 30, 1e-6, 1000, 1, 0.9, 2
+    real_type = Float32
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
@@ -484,13 +505,17 @@ function main()
             v = ARGS[i+1]; omega = v == "auto" ? :auto : parse(Float64, v); i += 2
         elseif key == "--joffset"
             joffset = parse(Int, ARGS[i+1]); i += 2
+        elseif key == "--real-type"
+            v = ARGS[i+1]
+            real_type = v == "float32" ? Float32 : v == "float64" ? Float64 : error("unknown real type $v")
+            i += 2
         else
             error("unknown argument $key")
         end
     end
     for N in Ns
-        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu, omega=omega, joffset=joffset)
-        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu omega=$omega joffset=$joffset")
+        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu, omega=omega, joffset=joffset, real_type=real_type)
+        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu omega=$omega joffset=$joffset real_type=$real_type")
         println("| method | init | mean | median | max | total |")
         println("|---|---|---|---|---|---|")
         for m in ("cg", "pcg", "wmg"), lab in ("zero", "warm")
