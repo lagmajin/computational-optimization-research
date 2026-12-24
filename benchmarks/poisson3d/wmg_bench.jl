@@ -210,12 +210,12 @@ function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0,
     Ahat = v -> haar3!(A(haar3!(copy(v); inverse=true, levels=J)); levels=J)
     diag = diagonal_hat(N, J, fx, fy, fz)
     Ac = assemble_coarse(N, J, K, fx, fy, fz)
-    luA = lu(Ac)
+    facA = cholesky(Ac)
     levels = [coarse_faces(fx, fy, fz, ℓ, N) for ℓ in 0:J]
     qmax = int_mode === :int16 ? Float64(2^15 - 1) :
            int_mode === :int32 ? Float64(2^31 - 1) :
            int_mode === :int64 ? Float64(2^62) : 0.0
-    w = (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac, luA=luA,
+    w = (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac, facA=facA,
          levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
          qmax=qmax, roundings=Ref(0), reconvert=reconvert, omegas=fill(omega, J + 1))
     if omega == :auto
@@ -366,7 +366,7 @@ end
 function vcycle!(u, rhs, ℓ, w)
     M = w.N >> ℓ
     if M <= w.K
-        u .= reshape(w.luA \ vec(rhs), M, M, M)
+        u .= reshape(w.facA \ vec(rhs), M, M, M)
         return
     end
     half = M >> 1
