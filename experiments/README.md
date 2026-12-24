@@ -48,5 +48,10 @@ wavelet-render-research / OzakiFluids）との共通入力契約 `common_bench.j
 - `simd/sphere-layout.md` → `experiments/04-ray-tracing-and-simd-geometry/simd-sphere/`
 - `gpu/ozaki-d3q19-int-modes.md` → `experiments/05-fluids-and-simulation/`
 
+移行後の実行確認（2026-12-24）: `03-rendering-and-denoising/denoiser-history/compare.jl` を
+新パスで実行し、note の MSE 表（none 1.0320 / fixed 0.2072 / svgf 0.2504 / nrd 0.2076 /
+adaptive 0.2339）と「すべての検査に合格」を再現。poisson3d は物理パス非移動で
+`wmg_selfcheck.jl` が全項目機械精度。
+
 記録フォーマットは [docs/methodology.md](../docs/methodology.md)、ベンチ規約は
 [benchmarks/README.md](../benchmarks/README.md) を参照。
