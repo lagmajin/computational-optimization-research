@@ -1045,3 +1045,20 @@ WMG warm 時間: mean 182.8 ms / median 191.0 ms / max 215.9 ms（min-of-3、GC/
 
 - FP64 precond 版（checker 57.8/12 検出/23.9 s、slab 41.7/7/16.7 s）と反復数・検出数は完全一致し、FP32 が僅かに速い。
 - 防御則が既定の FP32 V サイクル経路でも機能し、独立真残差も tol=1e−6 以下。
+
+## 2026-12-24 N=128 FP64/FP32 プレコンディショナ A/B（experiments/ 再編後）
+
+`experiments/` への移行は `git mv`（rename 100%）と索引 README・層 README の更新のみで、
+poisson3d のコードと共通入力パスは不変。移行後も `wmg_selfcheck.jl` は全項目で機械精度
+（diag 9.9e−16、coarse 3.1e−15、level_op 5.3e−15、roundtrip 1.8e−15）、
+ドライバ N=16 var 5f は wmg zero 9.0 を確認。
+
+N=128 frame 0、ν=1、joffset=2、ω=0.9。同一プロセスで `wmg_precond` を交互 8 回（min/median）:
+
+| precond | min | median |
+|---|---:|---:|
+| FP64 | 490.9 ms | 510.0 ms |
+| FP32 | 329.8 ms | 345.3 ms |
+
+- 速度比 min 1.49x / median 1.48x。出力の相対差 6.37e−6（N=64 の 2.2〜2.4e−6 と同程度、前処理のみ FP32）。
+- 大格子でも FP32 V-cycle の帯域・メモリ交通削減効果が N=64（1.43〜1.53x）から持続する。
