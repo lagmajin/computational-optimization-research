@@ -39,8 +39,7 @@ end
 
 # Single-pass 7-point stencil: broadcast chains over the face arrays were
 # 2-3x slower and allocated temporaries on every call.
-function apply_7pt(u, Fx, Fy, Fz, M)
-    out = similar(u)
+function apply_7pt!(out, u, Fx, Fy, Fz, M)
     @inbounds for k in 1:M, j in 1:M, i in 1:M
         s = (Fx[k, j, i] + Fx[k, j, i+1] + Fy[k, j, i] + Fy[k, j+1, i] +
              Fz[k, j, i] + Fz[k+1, j, i]) * u[k, j, i]
@@ -53,6 +52,14 @@ function apply_7pt(u, Fx, Fy, Fz, M)
         out[k, j, i] = s
     end
     return out
+end
+
+function apply_7pt(u, Fx, Fy, Fz, M)
+    return apply_7pt!(similar(u), u, Fx, Fy, Fz, M)
+end
+
+function apply_A!(out, u, fx, fy, fz)
+    return apply_7pt!(out, u, fx, fy, fz, size(u, 1))
 end
 
 function apply_A(u, fx, fy, fz)
