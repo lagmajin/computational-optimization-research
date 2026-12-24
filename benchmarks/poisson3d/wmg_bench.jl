@@ -81,16 +81,18 @@ function transform_columns!(u, inverse, levels)
     end
 end
 
-function haar3!(u; inverse=false, levels)
+# Mutates u and scratch; returns the array holding the transform.
+# levels == 0 is a no-op and returns u. Pass preallocated scratch (same
+# size/type as u) on hot paths to avoid the 1-array/call alloc.
+function haar3!(u; inverse=false, levels, scratch=similar(u))
     levels == 0 && return u
     transform_columns!(u, inverse, levels)
-    tmp = similar(u)
-    permutedims!(tmp, u, (2, 1, 3))
-    transform_columns!(tmp, inverse, levels)
-    permutedims!(u, tmp, (3, 2, 1))
+    permutedims!(scratch, u, (2, 1, 3))
+    transform_columns!(scratch, inverse, levels)
+    permutedims!(u, scratch, (3, 2, 1))
     transform_columns!(u, inverse, levels)
-    permutedims!(tmp, u, (2, 3, 1))
-    return tmp
+    permutedims!(scratch, u, (2, 3, 1))
+    return scratch
 end
 
 # --------------------------------------------------------------------------
