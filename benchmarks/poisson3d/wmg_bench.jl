@@ -98,6 +98,8 @@ function coord_level(r0, N, J)
 end
 
 # Axes: array dim 1 = z (fz face), dim 2 = y (fy face), dim 3 = x (fx face).
+# Per-coordinate levels/support/face indices are precomputed once; the old
+# per-voxel coord_level/log2 calls dominated setup (50 ms at N=64, 638 ms at N=128).
 function diagonal_hat(N, J, fx, fy, fz)
     Px = zeros(N + 1, N + 1, N + 1)
     Px[2:end, 2:end, :] .= cumsum(cumsum(fx, dims=1), dims=2)
@@ -106,35 +108,55 @@ function diagonal_hat(N, J, fx, fy, fz)
     Pz = zeros(N + 1, N + 1, N + 1)
     Pz[:, 2:end, 2:end] .= cumsum(cumsum(fz, dims=2), dims=3)
 
-    sxsum(f, k0, k1, j0, j1) =
-        Px[k1+1, j1+1, f] - Px[k0+1, j1+1, f] - Px[k1+1, j0+1, f] + Px[k0+1, j0+1, f]
-    sysum(f, k0, k1, i0, i1) =
-        Py[k1+1, f, i1+1] - Py[k0+1, f, i1+1] - Py[k1+1, f, i0+1] + Py[k0+1, f, i0+1]
-    szsum(f, j0, j1, i0, i1) =
-        Pz[f, j1+1, i1+1] - Pz[f, j0+1, i1+1] - Pz[f, j1+1, i0+1] + Pz[f, j0+1, i0+1]
+    sv = Vector{Int}(undef, N)
+    stv = Vector{Int}(undef, N)
+    fL = Vector{Int}(undef, N)
+    fC = Vector{Int}(undef, N)
+    fR = Vector{Int}(undef, N)
+    wi = Vector{Float64}(undef, N)
+    wci = Vector{Float64}(undef, N)
+    for r in 0:N-1
+        idx = r + 1
+        l = coord_level(r, N, J)
+        s = l == J ? 2^J : 2^(l + 1)
+        st = l == J ? r * 2^J : (r - (N >> (l + 1))) * 2^(l + 1)
+        sv[idx] = s
+        stv[idx] = st
+        fL[idx] = st + 1
+        fR[idx] = st + s + 1
+        det = l != J
+        fC[idx] = det ? st + (s >> 1) + 1 : st + 1
+        wi[idx] = 1.0 / s
+        wci[idx] = det ? 4.0 / s : 0.0
+    end
 
     d = zeros(N, N, N)
-    for k in 0:N-1, j in 0:N-1, i in 0:N-1
-        ℓi = coord_level(i, N, J)
-        ℓj = coord_level(j, N, J)
-        ℓk = coord_level(k, N, J)
-        si = ℓi == J ? 2^J : 2^(ℓi + 1)
-        sj = ℓj == J ? 2^J : 2^(ℓj + 1)
-        sk = ℓk == J ? 2^J : 2^(ℓk + 1)
-        sti = ℓi == J ? i * 2^J : (i - (N >> (ℓi + 1))) * 2^(ℓi + 1)
-        stj = ℓj == J ? j * 2^J : (j - (N >> (ℓj + 1))) * 2^(ℓj + 1)
-        stk = ℓk == J ? k * 2^J : (k - (N >> (ℓk + 1))) * 2^(ℓk + 1)
-        den = Float64(si * sj * sk)
-        ex = (sxsum(sti + 1, stk, stk + sk, stj, stj + sj) +
-              sxsum(sti + si + 1, stk, stk + sk, stj, stj + sj)) / den
-        ℓi != J && (ex += 4.0 * sxsum(sti + (si >> 1) + 1, stk, stk + sk, stj, stj + sj) / den)
-        ey = (sysum(stj + 1, stk, stk + sk, sti, sti + si) +
-              sysum(stj + sj + 1, stk, stk + sk, sti, sti + si)) / den
-        ℓj != J && (ey += 4.0 * sysum(stj + (sj >> 1) + 1, stk, stk + sk, sti, sti + si) / den)
-        ez = (szsum(stk + 1, stj, stj + sj, sti, sti + si) +
-              szsum(stk + sk + 1, stj, stj + sj, sti, sti + si)) / den
-        ℓk != J && (ez += 4.0 * szsum(stk + (sk >> 1) + 1, stj, stj + sj, sti, sti + si) / den)
-        d[k+1, j+1, i+1] = ez + ey + ex
+    @inbounds for k in 1:N, j in 1:N, i in 1:N
+        sti = stv[i]; stj = stv[j]; stk = stv[k]
+        si = sv[i]; sj = sv[j]; sk = sv[k]
+        k1 = stk + sk + 1; k0 = stk + 1
+        j1 = stj + sj + 1; j0 = stj + 1
+        i1 = sti + si + 1; i0 = sti + 1
+
+        f = fL[i]; fc = fC[i]
+        sxL = Px[k1, j1, f] - Px[k0, j1, f] - Px[k1, j0, f] + Px[k0, j0, f]
+        sxR = Px[k1, j1, fR[i]] - Px[k0, j1, fR[i]] - Px[k1, j0, fR[i]] + Px[k0, j0, fR[i]]
+        sxC = Px[k1, j1, fc] - Px[k0, j1, fc] - Px[k1, j0, fc] + Px[k0, j0, fc]
+        ex = ((sxL + sxR) * wi[i] + sxC * wci[i]) * (wi[j] * wi[k])
+
+        f = fL[j]; fc = fC[j]
+        syL = Py[k1, f, i1] - Py[k0, f, i1] - Py[k1, f, i0] + Py[k0, f, i0]
+        syR = Py[k1, fR[j], i1] - Py[k0, fR[j], i1] - Py[k1, fR[j], i0] + Py[k0, fR[j], i0]
+        syC = Py[k1, fc, i1] - Py[k0, fc, i1] - Py[k1, fc, i0] + Py[k0, fc, i0]
+        ey = ((syL + syR) * wi[j] + syC * wci[j]) * (wi[i] * wi[k])
+
+        f = fL[k]; fc = fC[k]
+        szL = Pz[f, j1, i1] - Pz[f, j0, i1] - Pz[f, j1, i0] + Pz[f, j0, i0]
+        szR = Pz[fR[k], j1, i1] - Pz[fR[k], j0, i1] - Pz[fR[k], j1, i0] + Pz[fR[k], j0, i0]
+        szC = Pz[fc, j1, i1] - Pz[fc, j0, i1] - Pz[fc, j1, i0] + Pz[fc, j0, i0]
+        ez = ((szL + szR) * wi[k] + szC * wci[k]) * (wi[i] * wi[j])
+
+        d[k, j, i] = ez + ey + ex
     end
     return d
 end

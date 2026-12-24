@@ -845,3 +845,24 @@ V サイクルが安くなった後の joffset=2 構成（ν=1、ゼロ初期）
 - 系列反復数は不変: N=32 var 30f = 9.0、N=64 var 10f = 14.0、負 0。
 - `wmg_selfcheck.jl`: coarse_err 3.1e−15 など機械精度のまま。ドライバ煙テスト N=16 var 5f は wmg zero 9.0。
 - 失敗の記録: `haar3!` の 1D ループへの `@simd` は改善なし（forward 2.38→2.45 ms、inverse 2.51→2.68 ms）。
+
+## 2026-12-24 セットアップ内訳と diagonal_hat の最適化
+
+`make_wmg` の内訳（最小値、joff=2、可変フレーム 0）:
+
+| N | face | diagonal | assemble | cholesky | coarse_faces | total |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.1 ms | 0.6 ms | 0.3 ms | 0.7 ms | 0.2 ms | 1.6 ms |
+| 32 | 0.6 ms | 3.5 ms | 1.4 ms | 14.6 ms | 1.0 ms | 22.7 ms |
+| 64 | 6.2 ms | 50.1 ms | 2.7 ms | 14.3 ms | 9.9 ms | 92.3 ms |
+| 128 | 56.8 ms | 638.1 ms | 9.8 ms | 13.9 ms | 109.5 ms | 909.8 ms |
+
+- N=32 は Cholesky（K=16）が主。N=64 以上は `diagonal_hat` が支配的（54% / 70%）。
+- 旧 `diagonal_hat` は 1 ボクセルごとに `coord_level`（log2/floor）を 3 回呼んでいた。
+  座標ごとのレベル・支持・面インデックス・重み（1/s、4/s）を事前計算し、パッチ和をインライン化。
+- 出力差 0.0。時間: N=16 0.4→0.1 ms、N=32 3.1→0.9 ms、N=64 42.2→10.8 ms（3.9x）、
+  N=128 471.8→149.1 ms（3.2x）。
+- セットアップ min: N=16 1.7 ms、N=32 23.3 ms、N=64 60.4 ms（旧 102.4）、N=128 475.7 ms（旧 849.5）。
+- 系列反復数は不変: N=32 var 30f = 9.0、N=64 var 10f = 14.0、負 0。
+  `wmg_selfcheck.jl` は diag 9.9e−16、coarse 3.1e−15、level_op 6.2e−15 で機械精度のまま。
+- 残り: N=32 では Cholesky 14.6 ms が setup の主成分。N=64 以上では coarse_faces（N=128 で 110 ms）が次。
