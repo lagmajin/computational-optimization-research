@@ -1062,3 +1062,24 @@ N=128 frame 0、ν=1、joffset=2、ω=0.9。同一プロセスで `wmg_precond` 
 
 - 速度比 min 1.49x / median 1.48x。出力の相対差 6.37e−6（N=64 の 2.2〜2.4e−6 と同程度、前処理のみ FP32）。
 - 大格子でも FP32 V-cycle の帯域・メモリ交通削減効果が N=64（1.43〜1.53x）から持続する。
+
+## 2026-12-24 再編後の確認と ν スイープ（FP32・最適化後構成）
+
+`experiments/` 移行後の健全性確認: poisson3d は `wmg_selfcheck.jl` が全項目機械精度（前節）。
+移動した denoiser-history の Julia 6 本（compare / compare_reproject / compare_spatial /
+realdenoise / realdenoise_motion / realdenoise_subpixel）は `Meta.parseall` で全て構文 OK。
+束ごと `git mv` しており相対 include は保たれる。
+
+N=32 var 30 フレーム、joffset=2、ω=0.9、FP32 precond、ν=1/2/3 をフレーム交互に計測:
+
+| ν | mean | max | total | 負の r·z | solve 時間（単回・参考） |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 9.0 | 9 | 270 | 0 | 1.03 s |
+| 2 | 9.0 | 9 | 270 | 0 | 0.74 s |
+| 3 | 9.0 | 9 | 270 | 0 | 1.00 s |
+
+- 反復数は ν で不変。この構成・許容誤差では追加平滑化の収束効果は出ない。
+- ν=2/3 の時間差は N=32 では GC・実行順の揺らぎの範囲で、ν を増やすと V サイクルあたりの
+  作用回数（2ν 程度）は単調増。既定 ν=1 を維持する。
+- 旧来の ν スイープ（ω=0.35 / joff=1 / FP64、note 前半）では ν=2 が僅かに反復減だったが、
+  exact diagonal・ω=0.9・joff=2・FP32・V サイクル費用削減後の現在構成では差が消えた。
