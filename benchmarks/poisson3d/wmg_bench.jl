@@ -84,11 +84,13 @@ end
 function haar3!(u; inverse=false, levels)
     levels == 0 && return u
     transform_columns!(u, inverse, levels)
-    u = permutedims(u, (2, 1, 3))
+    tmp = similar(u)
+    permutedims!(tmp, u, (2, 1, 3))
+    transform_columns!(tmp, inverse, levels)
+    permutedims!(u, tmp, (3, 2, 1))
     transform_columns!(u, inverse, levels)
-    u = permutedims(u, (3, 2, 1))
-    transform_columns!(u, inverse, levels)
-    return permutedims(u, (2, 3, 1))
+    permutedims!(tmp, u, (2, 3, 1))
+    return tmp
 end
 
 # --------------------------------------------------------------------------
