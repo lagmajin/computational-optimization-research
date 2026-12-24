@@ -24,60 +24,67 @@ using Statistics
 # --------------------------------------------------------------------------
 # Orthogonal Haar transform in 3D (standard, non-periodic layout)
 # --------------------------------------------------------------------------
-function haar1d!(v; levels)
+const ISQRT2 = 1 / sqrt(2.0)
+
+function haar1d!(v, tmp; levels)
     n = length(v)
-    tmp = similar(v)
     m = n
     for _ in 1:levels
         h = m >> 1
         @inbounds for i in 1:h
             a = v[2i-1]
             b = v[2i]
-            tmp[i] = (a + b) / sqrt(2)
-            tmp[h+i] = (a - b) / sqrt(2)
+            tmp[i] = (a + b) * ISQRT2
+            tmp[h+i] = (a - b) * ISQRT2
         end
-        v[1:m] .= tmp[1:m]
+        @inbounds for i in 1:m
+            v[i] = tmp[i]
+        end
         m = h
     end
     return v
 end
 
-function ihaar1d!(v; levels)
+function ihaar1d!(v, tmp; levels)
     n = length(v)
-    tmp = similar(v)
     m = 2 * (n >> levels)
     while m <= n
         h = m >> 1
         @inbounds for i in 1:h
-            c = v[i]
+            s = v[i]
             d = v[h+i]
-            tmp[2i-1] = (c + d) / sqrt(2)
-            tmp[2i] = (c - d) / sqrt(2)
+            tmp[2i-1] = (s + d) * ISQRT2
+            tmp[2i] = (s - d) * ISQRT2
         end
-        v[1:m] .= tmp[1:m]
+        @inbounds for i in 1:m
+            v[i] = tmp[i]
+        end
         m <<= 1
     end
     return v
 end
 
-const PERMS = ((1, 2, 3), (2, 1, 3), (3, 2, 1))
+# One tmp buffer per dimension: the old per-column `similar(v)` allocated
+# ~4096 vectors per dimension. Sweeping the axes without restoring between
+# dimensions cuts permutedims from 4 to 3.
+function transform_columns!(u, inverse, levels)
+    n = size(u, 1)
+    rest = size(u, 2) * size(u, 3)
+    m = reshape(u, n, rest)
+    tmp = Vector{Float64}(undef, n)
+    for j in 1:rest
+        v = view(m, :, j)
+        inverse ? ihaar1d!(v, tmp; levels) : haar1d!(v, tmp; levels)
+    end
+end
 
 function haar3!(u; inverse=false, levels)
-    for dim in 1:3
-        if dim != 1
-            u = permutedims(u, PERMS[dim])
-        end
-        n = size(u, 1)
-        rest = size(u, 2) * size(u, 3)
-        m = reshape(u, n, rest)
-        for j in 1:rest
-            inverse ? ihaar1d!(view(m, :, j); levels) : haar1d!(view(m, :, j); levels)
-        end
-        if dim != 1
-            u = permutedims(u, PERMS[dim])
-        end
-    end
-    return u
+    transform_columns!(u, inverse, levels)
+    u = permutedims(u, (2, 1, 3))
+    transform_columns!(u, inverse, levels)
+    u = permutedims(u, (3, 2, 1))
+    transform_columns!(u, inverse, levels)
+    return permutedims(u, (2, 3, 1))
 end
 
 # --------------------------------------------------------------------------
