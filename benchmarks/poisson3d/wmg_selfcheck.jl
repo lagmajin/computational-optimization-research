@@ -46,7 +46,7 @@ for kind in ("const", "var")
         full[1:w.K, 1:w.K, 1:w.K] .= e2
         Ac_ref[:, idx] = vec(w.Ahat(full)[1:w.K, 1:w.K, 1:w.K])
     end
-    coarse_err = maximum(abs.(Ac_ref .- w.Acoarse))
+    coarse_err = maximum(abs.(Ac_ref .- Matrix(w.Acoarse)))
 
     println("kind=$kind  roundtrip=$rt  symmetry=$sym  diag_rel_err=$diag_rel  level_op_err=$lev_err  coarse_err=$coarse_err")
     println("  exact diag range: $(minimum(d)) .. $(maximum(d))")

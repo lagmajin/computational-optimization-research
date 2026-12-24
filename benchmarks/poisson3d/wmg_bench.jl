@@ -20,6 +20,7 @@
 include("common_bench.jl")
 
 using Statistics
+using SparseArrays
 
 # --------------------------------------------------------------------------
 # Orthogonal Haar transform in 3D (standard, non-periodic layout)
@@ -148,18 +149,21 @@ function assemble_coarse(N, J, K, fx, fy, fz)
     s = 1 << J
     n = K^3
     ix(k, j, i) = (i * K + j) * K + k + 1
-    B = zeros(n, n)
+    diag = zeros(n)
+    rows = Int[]
+    cols = Int[]
+    vals = Float64[]
     for k in 0:K-1, j in 0:K-1, p in 0:K-1
         kl = k*s+1:k*s+s
         jl = j*s+1:j*s+s
         left = sum(fx[kl, jl, p*s+1])
         right = sum(fx[kl, jl, (p+1)*s+1])
         a = ix(k, j, p)
-        B[a, a] += left + right
+        diag[a] += left + right
         if p + 1 < K
             b = ix(k, j, p+1)
-            B[a, b] -= right
-            B[b, a] -= right
+            push!(rows, a); push!(cols, b); push!(vals, -right)
+            push!(rows, b); push!(cols, a); push!(vals, -right)
         end
     end
     for k in 0:K-1, p in 0:K-1, j in 0:K-1
@@ -168,11 +172,11 @@ function assemble_coarse(N, J, K, fx, fy, fz)
         left = sum(fy[kl, p*s+1, il])
         right = sum(fy[kl, (p+1)*s+1, il])
         a = ix(k, p, j)
-        B[a, a] += left + right
+        diag[a] += left + right
         if p + 1 < K
             b = ix(k, p+1, j)
-            B[a, b] -= right
-            B[b, a] -= right
+            push!(rows, a); push!(cols, b); push!(vals, -right)
+            push!(rows, b); push!(cols, a); push!(vals, -right)
         end
     end
     for p in 0:K-1, j in 0:K-1, i in 0:K-1
@@ -181,16 +185,19 @@ function assemble_coarse(N, J, K, fx, fy, fz)
         left = sum(fz[p*s+1, jl, il])
         right = sum(fz[(p+1)*s+1, jl, il])
         a = ix(p, j, i)
-        B[a, a] += left + right
+        diag[a] += left + right
         if p + 1 < K
             b = ix(p+1, j, i)
-            B[a, b] -= right
-            B[b, a] -= right
+            push!(rows, a); push!(cols, b); push!(vals, -right)
+            push!(rows, b); push!(cols, a); push!(vals, -right)
         end
+    end
+    for a in 1:n
+        push!(rows, a); push!(cols, a); push!(vals, diag[a])
     end
     # The coarse block holds V_J scaling coefficients (the transform stops at
     # level J), so there is no further transform inside it: A_J = 2^{-3J} B.
-    return (2.0^(-3J)) .* B
+    return sparse(rows, cols, vals, n, n) * (2.0^(-3J))
 end
 
 function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0, omega_scale=1.0)
@@ -345,7 +352,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=2/3, joffset=1)
+function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=2/3, joffset=2)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -382,7 +389,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter, nu, omega, joffset = 30, 1e-6, 1000, 1, 2/3, 1
+    frames, tol, maxiter, nu, omega, joffset = 30, 1e-6, 1000, 1, 2/3, 2
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
