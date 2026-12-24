@@ -3,7 +3,8 @@ include("wmg_bench.jl")
 
 N = 8
 for kind in ("const", "var")
-    a = coefficient_field(N, kind, 0)
+    # frame 8 has different x and z phases (frame 0 is accidentally x<->z symmetric)
+    a = coefficient_field(N, kind, kind == "var" ? 8 : 0)
     w = make_wmg(a)
 
     u = randn(N, N, N)

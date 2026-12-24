@@ -6,10 +6,13 @@
 #   V-cycle: damped-Jacobi smoothing on the detail coefficients of that level,
 #            residual restricted to the coarse block, coarse correction added.
 # The level operator is A_j = P^T A_hat P (P = embedding), so its diagonal is
-# exactly diag(A_hat) on the block. diag(A_hat) is approximated by
-#   d_q ~ (average of a over the support of psi_q) * sum_d E(level_d)
-# where E(level) is the 1D Dirichlet energy of the Haar function, so the
-# diagonal is exact for a = 1 up to boundary effects.
+# exactly diag(A_hat) on the block. diag(A_hat) is built from patch sums of the
+# face coefficients: a detail Haar function weights the middle face of its
+# support by 4/s and the two support-boundary faces by 1/s, and the squared
+# transverse Haar factors are 1/(s_y s_z) over their supports. Averaging a
+# over the support instead underestimates mixed-scale supports by 2-3x
+# (N=64 frame 8), which pushed lambda_max(D^{-1} A) above 2/omega and made the
+# smoother unstable.
 #
 # Run:
 #   julia wmg_bench.jl --N 8 16 --frames 30
@@ -78,41 +81,29 @@ function haar3!(u; inverse=false, levels)
 end
 
 # --------------------------------------------------------------------------
-# Diagonal approximation
+# Exact diagonal of A_hat (from face-coefficient patch sums)
 # --------------------------------------------------------------------------
 function coord_level(r0, N, J)
     r0 < (N >> J) && return J
     return round(Int, log2(N)) - 1 - floor(Int, log2(r0))
 end
 
-function level_energy(N, level, J, pos=:interior)
-    s = level == J ? 2^J : 2^(level + 1)
-    start = pos == :low ? 0 : pos == :high ? N - s : ((N ÷ s) ÷ 2) * s
-    psi = zeros(N)
-    m = 1 / sqrt(s)
-    if level == J
-        psi[start+1:start+s] .= m
-    else
-        h = s >> 1
-        psi[start+1:start+h] .= m
-        psi[start+h+1:start+s] .-= m
-    end
-    e = 0.0
-    for i in 1:N
-        left = i > 1 ? psi[i-1] : 0.0
-        right = i < N ? psi[i+1] : 0.0
-        e += psi[i] * (2 * psi[i] - left - right)
-    end
-    return e
-end
+# Axes: array dim 1 = z (fz face), dim 2 = y (fy face), dim 3 = x (fx face).
+function diagonal_hat(N, J, fx, fy, fz)
+    Px = zeros(N + 1, N + 1, N + 1)
+    Px[2:end, 2:end, :] .= cumsum(cumsum(fx, dims=1), dims=2)
+    Py = zeros(N + 1, N + 1, N + 1)
+    Py[2:end, :, 2:end] .= cumsum(cumsum(fy, dims=1), dims=3)
+    Pz = zeros(N + 1, N + 1, N + 1)
+    Pz[:, 2:end, 2:end] .= cumsum(cumsum(fz, dims=2), dims=3)
 
-function diagonal_hat(a, N, J)
-    E = [level_energy(N, ℓ, J, p) for ℓ in 0:J, p in (:interior, :low, :high)]
-    P = zeros(N + 1, N + 1, N + 1)
-    P[2:end, 2:end, 2:end] .= cumsum(cumsum(cumsum(a, dims=1), dims=2), dims=3)
-    box(i0, i1, j0, j1, k0, k1) =
-        P[i1+1, j1+1, k1+1] - P[i0+1, j1+1, k1+1] - P[i1+1, j0+1, k1+1] - P[i1+1, j1+1, k0+1] +
-        P[i0+1, j0+1, k1+1] + P[i0+1, j1+1, k0+1] + P[i1+1, j0+1, k0+1] - P[i0+1, j0+1, k0+1]
+    sxsum(f, k0, k1, j0, j1) =
+        Px[k1+1, j1+1, f] - Px[k0+1, j1+1, f] - Px[k1+1, j0+1, f] + Px[k0+1, j0+1, f]
+    sysum(f, k0, k1, i0, i1) =
+        Py[k1+1, f, i1+1] - Py[k0+1, f, i1+1] - Py[k1+1, f, i0+1] + Py[k0+1, f, i0+1]
+    szsum(f, j0, j1, i0, i1) =
+        Pz[f, j1+1, i1+1] - Pz[f, j0+1, i1+1] - Pz[f, j1+1, i0+1] + Pz[f, j0+1, i0+1]
+
     d = zeros(N, N, N)
     for k in 0:N-1, j in 0:N-1, i in 0:N-1
         ℓi = coord_level(i, N, J)
@@ -124,13 +115,19 @@ function diagonal_hat(a, N, J)
         sti = ℓi == J ? i * 2^J : (i - (N >> (ℓi + 1))) * 2^(ℓi + 1)
         stj = ℓj == J ? j * 2^J : (j - (N >> (ℓj + 1))) * 2^(ℓj + 1)
         stk = ℓk == J ? k * 2^J : (k - (N >> (ℓk + 1))) * 2^(ℓk + 1)
-        avg = box(sti, sti + si, stj, stj + sj, stk, stk + sk) / (si * sj * sk)
-        posi = sti == 0 ? 2 : sti + si == N ? 3 : 1
-        posj = stj == 0 ? 2 : stj + sj == N ? 3 : 1
-        posk = stk == 0 ? 2 : stk + sk == N ? 3 : 1
-        d[k+1, j+1, i+1] = avg * (E[ℓi+1, posi] + E[ℓj+1, posj] + E[ℓk+1, posk])
+        den = Float64(si * sj * sk)
+        ex = (sxsum(sti + 1, stk, stk + sk, stj, stj + sj) +
+              sxsum(sti + si + 1, stk, stk + sk, stj, stj + sj)) / den
+        ℓi != J && (ex += 4.0 * sxsum(sti + (si >> 1) + 1, stk, stk + sk, stj, stj + sj) / den)
+        ey = (sysum(stj + 1, stk, stk + sk, sti, sti + si) +
+              sysum(stj + sj + 1, stk, stk + sk, sti, sti + si)) / den
+        ℓj != J && (ey += 4.0 * sysum(stj + (sj >> 1) + 1, stk, stk + sk, sti, sti + si) / den)
+        ez = (szsum(stk + 1, stj, stj + sj, sti, sti + si) +
+              szsum(stk + sk + 1, stj, stj + sj, sti, sti + si)) / den
+        ℓk != J && (ez += 4.0 * szsum(stk + (sk >> 1) + 1, stj, stj + sj, sti, sti + si) / den)
+        d[k+1, j+1, i+1] = ez + ey + ex
     end
-    return max.(d, 1e-12)
+    return d
 end
 
 # --------------------------------------------------------------------------
@@ -143,7 +140,7 @@ end
 function assemble_coarse(N, J, K, fx, fy, fz)
     s = 1 << J
     n = K^3
-    ix(k, j, i) = (k * K + j) * K + i + 1
+    ix(k, j, i) = (i * K + j) * K + k + 1
     B = zeros(n, n)
     for k in 0:K-1, j in 0:K-1, p in 0:K-1
         kl = k*s+1:k*s+s
@@ -196,7 +193,7 @@ function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0,
     fx, fy, fz = face_fields(a)
     A = v -> apply_A(v, fx, fy, fz)
     Ahat = v -> haar3!(A(haar3!(copy(v); inverse=true, levels=J)); levels=J)
-    diag = diagonal_hat(a, N, J)
+    diag = diagonal_hat(N, J, fx, fy, fz)
     Ac = assemble_coarse(N, J, K, fx, fy, fz)
     luA = lu(Ac)
     levels = [coarse_faces(fx, fy, fz, ℓ, N) for ℓ in 0:J]
@@ -328,7 +325,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=0.5)
+function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=2/3, joffset=1)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -340,7 +337,7 @@ function run_wmg(N, kind, frames, tol, maxiter; nu=2, omega=0.5)
         b = apply_A(exact_solution(N, frame), fx, fy, fz)
         apply = v -> apply_A(v, fx, fy, fz)
         invd = 1.0 ./ diagonal(fx, fy, fz)
-        w = make_wmg(a; nu=nu, omega=omega)
+        w = make_wmg(a; nu=nu, omega=omega, joffset=joffset)
         for (name, pre) in (("cg", identity), ("pcg", r -> invd .* r), ("wmg", r -> wmg_precond(r, w)))
             x0 = zeros(N, N, N)
             x, it, _ = name == "wmg" ? cg_safe(b, apply, pre, x0, tol, maxiter, w) : cg(b, apply, pre, x0, tol, maxiter)
@@ -365,7 +362,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter, nu, omega = 30, 1e-6, 1000, 2, 0.5
+    frames, tol, maxiter, nu, omega, joffset = 30, 1e-6, 1000, 1, 2/3, 1
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
@@ -387,13 +384,15 @@ function main()
             nu = parse(Int, ARGS[i+1]); i += 2
         elseif key == "--omega"
             v = ARGS[i+1]; omega = v == "auto" ? :auto : parse(Float64, v); i += 2
+        elseif key == "--joffset"
+            joffset = parse(Int, ARGS[i+1]); i += 2
         else
             error("unknown argument $key")
         end
     end
     for N in Ns
-        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu, omega=omega)
-        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu omega=$omega")
+        rows = run_wmg(N, kind, frames, tol, maxiter; nu=nu, omega=omega, joffset=joffset)
+        println("\n== N=$N coeff=$kind tol=$tol frames=$frames nu=$nu omega=$omega joffset=$joffset")
         println("| method | init | mean | median | max | total |")
         println("|---|---|---|---|---|---|")
         for m in ("cg", "pcg", "wmg"), lab in ("zero", "warm")
@@ -406,9 +405,6 @@ function main()
     end
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    main()
-end
 # CG with a safeguard for an indefinite WMG preconditioner: when r.z <= 0 the
 # smoothing weights are reduced and the search direction is restarted.
 function cg_safe(b, apply, pre, x0, tol, maxiter, w)
@@ -439,4 +435,8 @@ function cg_safe(b, apply, pre, x0, tol, maxiter, w)
         end
     end
     return x, maxiter, negs
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
 end
