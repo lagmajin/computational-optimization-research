@@ -905,3 +905,19 @@ V サイクルが安くなった後の joffset=2 構成（ν=1、ゼロ初期）
   外側作用素が相対的に大きくなった（これ以上の加速には apply_A 側も見る必要）。
 - ドライバの既定を `real_type=Float32` に更新（`--real-type float32|float64`）。
   `make_wmg` 単体既定は Float64（selfcheck / int_bench は FP64 のまま）。
+
+## 2026-12-24 外側作用素 apply_A を単一パスの 7 点ステンシルに
+
+- `common_bench.jl` の `apply_A` は `diagonal(...)` と 6 本の broadcast パスだった。
+  `wmg_bench.jl` の単一パスと同じ式を `apply_7pt(u, Fx, Fy, Fz, M)` として共通化し、
+  `apply_A` と `apply_coarse_op` の両方から呼ぶ。
+- 出力差 0.0（旧 broadcast 版との比較）。N=64 12.9→5.4 ms（2.4x）、N=128 125.7→98.7 ms（1.27x、大配列は帯域律速）。
+- WMG 系列（可変、ν=1、joffset=2、ω=0.9、FP32 precond）:
+  - N=64 30f: 14.0 反復・負 0・真残差 7.41e−7、solve 20.22→16.12 s。
+    同じ実行で FP64 precond は 21.69 s → FP32 が 1.35x（旧 apply_A 時は 1.09x）。
+  - N=128 3f: 21.0 反復・負 0・真残差 9.15e−7、solve 34.52→31.22 s。
+- CG/PCG の反復数も不変（N=16 var 5f: cg zero 66.8、pcg zero 56.0、wmg zero 9.0）。
+- `wmg_selfcheck.jl` は機械精度のまま。
+- 注意: CG ループは wmg_precond の一時配列割り当て（`haar3!` の permutedims など）で GC の影響を受ける。
+  FP32 は割り当てが半分になるため、precond 単体比（1.5x）より系列の差が大きい（1.35x）。
+  次の候補: `haar3!` のバッファ再利用で割り当てを削る。

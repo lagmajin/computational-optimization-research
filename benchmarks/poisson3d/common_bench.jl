@@ -37,19 +37,26 @@ function diagonal(fx, fy, fz)
            fz[1:end-1, :, :] .+ fz[2:end, :, :]
 end
 
-function apply_A(u, fx, fy, fz)
-    n = size(u, 1)
-    out = diagonal(fx, fy, fz) .* u
-    # x faces
-    out[:, :, 2:n] .-= fx[:, :, 2:n] .* u[:, :, 1:n-1]
-    out[:, :, 1:n-1] .-= fx[:, :, 2:n] .* u[:, :, 2:n]
-    # y faces
-    out[:, 2:n, :] .-= fy[:, 2:n, :] .* u[:, 1:n-1, :]
-    out[:, 1:n-1, :] .-= fy[:, 2:n, :] .* u[:, 2:n, :]
-    # z faces
-    out[2:n, :, :] .-= fz[2:n, :, :] .* u[1:n-1, :, :]
-    out[1:n-1, :, :] .-= fz[2:n, :, :] .* u[2:n, :, :]
+# Single-pass 7-point stencil: broadcast chains over the face arrays were
+# 2-3x slower and allocated temporaries on every call.
+function apply_7pt(u, Fx, Fy, Fz, M)
+    out = similar(u)
+    @inbounds for k in 1:M, j in 1:M, i in 1:M
+        s = (Fx[k, j, i] + Fx[k, j, i+1] + Fy[k, j, i] + Fy[k, j+1, i] +
+             Fz[k, j, i] + Fz[k+1, j, i]) * u[k, j, i]
+        i > 1 && (s -= Fx[k, j, i] * u[k, j, i-1])
+        i < M && (s -= Fx[k, j, i+1] * u[k, j, i+1])
+        j > 1 && (s -= Fy[k, j, i] * u[k, j-1, i])
+        j < M && (s -= Fy[k, j+1, i] * u[k, j+1, i])
+        k > 1 && (s -= Fz[k, j, i] * u[k-1, j, i])
+        k < M && (s -= Fz[k+1, j, i] * u[k+1, j, i])
+        out[k, j, i] = s
+    end
     return out
+end
+
+function apply_A(u, fx, fy, fz)
+    return apply_7pt(u, fx, fy, fz, size(u, 1))
 end
 
 function coefficient_field(n, kind, frame)

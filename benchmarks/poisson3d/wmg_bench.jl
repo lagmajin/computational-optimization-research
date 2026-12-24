@@ -298,22 +298,9 @@ function coarse_faces(fx, fy, fz, ℓ, N)
     return (Fx=Fx, Fy=Fy, Fz=Fz)
 end
 
-# Single pass over the 7-point stencil: broadcast chains allocated ~10 M^3
-# temporaries per call and were 2-3x slower than this loop.
+# Single pass over the 7-point stencil (shared with apply_A in common_bench).
 function apply_coarse_op(b, Fx, Fy, Fz, M)
-    out = similar(b)
-    @inbounds for k in 1:M, j in 1:M, i in 1:M
-        s = (Fx[k, j, i] + Fx[k, j, i+1] + Fy[k, j, i] + Fy[k, j+1, i] +
-             Fz[k, j, i] + Fz[k+1, j, i]) * b[k, j, i]
-        i > 1 && (s -= Fx[k, j, i] * b[k, j, i-1])
-        i < M && (s -= Fx[k, j, i+1] * b[k, j, i+1])
-        j > 1 && (s -= Fy[k, j, i] * b[k, j-1, i])
-        j < M && (s -= Fy[k, j+1, i] * b[k, j+1, i])
-        k > 1 && (s -= Fz[k, j, i] * b[k-1, j, i])
-        k < M && (s -= Fz[k+1, j, i] * b[k+1, j, i])
-        out[k, j, i] = s
-    end
-    return out
+    return apply_7pt(b, Fx, Fy, Fz, M)
 end
 
 # A_j = s^{-3} H_0 B_j H_0^{-1}: H_0 is the transform inside the M-block and
