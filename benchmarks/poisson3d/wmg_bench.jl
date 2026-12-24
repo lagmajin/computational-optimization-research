@@ -80,6 +80,7 @@ function transform_columns!(u, inverse, levels)
 end
 
 function haar3!(u; inverse=false, levels)
+    levels == 0 && return u
     transform_columns!(u, inverse, levels)
     u = permutedims(u, (2, 1, 3))
     transform_columns!(u, inverse, levels)
@@ -317,17 +318,17 @@ function coarse_block_forward(t, levels)
     return levels == 1 ? C : haar3!(C; levels=levels-1)
 end
 
-# Only the coarse block of A_ℓ u is needed by the residual passed to the next
-# level; compute it without the full detail transform.
-function apply_level_coarse(w, ℓ, u)
+# Physical-space inverse transform of u and the physical A_ℓ u, both needed by
+# the residual and reused by the first post-smoothing sweep.
+function level_physical(w, ℓ, u)
     M = w.N >> ℓ
     lev = w.levels[ℓ+1]
     b = haar3!(copy(u); inverse=true, levels=w.J - ℓ)
     t = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
-    return coarse_block_forward(t, w.J - ℓ)
+    return b, t
 end
 
-function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false)
+function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false, Au_first=nothing)
     M = w.N >> ℓ
     half = M >> 1
     om = w.omegas[ℓ+1]
@@ -339,7 +340,7 @@ function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false)
                 end
             end
         else
-            Au = apply_level(w, ℓ, u)
+            Au = (step == 1 && Au_first !== nothing) ? Au_first : apply_level(w, ℓ, u)
             @inbounds for k in 1:M, j in 1:M, i in 1:M
                 if i > half || j > half || k > half
                     u[i, j, k] += om * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
@@ -369,12 +370,23 @@ function vcycle!(u, rhs, ℓ, w)
         return
     end
     half = M >> 1
+    levels = w.J - ℓ
     smooth_details!(u, rhs, ℓ, w, w.nu; first_zero=true)
-    rc = rhs[1:half, 1:half, 1:half] .- apply_level_coarse(w, ℓ, u)
+    b, t = level_physical(w, ℓ, u)
+    rc = rhs[1:half, 1:half, 1:half] .- coarse_block_forward(t, levels)
     ec = zeros(half, half, half)
     vcycle!(ec, rc, ℓ + 1, w)
     u[1:half, 1:half, 1:half] .+= ec
-    smooth_details!(u, rhs, ℓ, w, w.nu)
+    # physical(ec embedded) = upsample2(inverse transform of the half^3 block) * 2^{-3/2}
+    cphys = levels == 1 ? ec : haar3!(copy(ec); inverse=true, levels=levels-1)
+    scale = ISQRT2 * ISQRT2 * ISQRT2
+    @inbounds for k in 1:M, j in 1:M, i in 1:M
+        b[k, j, i] += cphys[(k+1)>>1, (j+1)>>1, (i+1)>>1] * scale
+    end
+    lev = w.levels[ℓ+1]
+    tnew = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* (2.0^(-3ℓ))
+    Au = haar3!(tnew; levels=levels)
+    smooth_details!(u, rhs, ℓ, w, w.nu; Au_first=Au)
 end
 
 function wmg_precond(r, w)

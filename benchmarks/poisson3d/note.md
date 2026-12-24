@@ -769,3 +769,28 @@ N=64、ν=1、joffset=2、ω=2/3。共通の var 場（比 ~5.7）を超えて 4
   ソルバ単回計時 N=64 28.0〜28.2 s（直前コミットの単回 33.4 s）。
 - `wmg_selfcheck.jl` と `int_bench.jl --N 16 --coeff const --frames 1`（全変種 13.0 反復）は変化なし。
 - 残る大きい費用: `apply_level` の逆変換（残差と post-smooth の 2 回）と `wmg_precond` 自身の 2 変換。
+
+## 2026-12-24 post-smooth の逆変換を再利用
+
+- 残差計算で物理ベクトル `b = H_0^{-1} u_pre` と物理作用素 `t = B_j b` を既に計算している。
+  post-smooth の初回は `A_ℓ(u_pre + ec)` が必要。恒等式:
+  physical(ec embedded) = upsample2( haar3⁻¹(ec; levels=levels−1) ) × 2^{−3/2}。
+  検証: M=64 (levels 2/1)、M=32/16 (levels 1) で差 ≤4.4e−16。
+  これで `b += physical(ec)` → B → 正変換で `Au_first` を作り、`smooth_details!` に渡す。
+  逆 Haar 1 回分（level0 で約 3 ms）と b のコピーを省く。ν>1 の 2 回目以降は従来どおり `apply_level`。
+- 同一プロセス A/B（旧 = post-smooth で `apply_level`、新 = 再利用、N=64 可変、ν=1、joffset=2、ω=2/3、40 回）:
+
+| frame | old min / med | new min / med | 速度比 min / med |
+|---:|---|---|---|
+| 0 | 40.9 / 52.7 ms | 35.3 / 45.8 ms | 1.16x / 1.15x |
+| 8 | 31.2 / 41.9 ms | 28.1 / 39.3 ms | 1.11x / 1.07x |
+
+- precond 出力差 6.7e−16。
+- 系列反復数は不変: ν=1 で N=16/32/64 可変（30f）10.0 / 10.0 / 15.0、
+  ν=2 で 9.0 / 9.0 / 14.0（N=64 は 10f）、ν=3 で N=16 8.0。負の `r·z` は 0。
+- `wmg_selfcheck.jl` は diag 9.9e−16、coarse 3.1e−15、level_op 6.2e−15 で機械精度のまま。
+- `int_bench.jl --N 16 --coeff const --frames 1`: 全変種 13.0 反復で不変。
+- 失敗の記録: `apply_coarse_op` の境界分離 SIMD 版（bulk）は改善なし
+  （M=64 old 5.68/7.22 → bulk 5.43/7.16 ms、M=32/16 は悪化）。既にメモリ律速に近い。
+- 残る大きい費用: `wmg_precond` 自身の 2 変換（level0 haar 正/逆）と、
+  残差側の逆変換・post 側の正変換。
