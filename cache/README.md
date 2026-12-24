@@ -18,4 +18,4 @@
 
 ## 実験メモ
 
-`notes/` に記録する。フォーマットは [docs/methodology.md](../docs/methodology.md) を参照。
+該当する実験は [`experiments/`](../experiments/README.md) の tag `cache-locality` / `tiling` で索引。記録フォーマットは [docs/methodology.md](../docs/methodology.md)。
