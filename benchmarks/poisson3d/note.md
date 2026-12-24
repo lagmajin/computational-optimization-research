@@ -981,3 +981,38 @@ V サイクルが安くなった後の joffset=2 構成（ν=1、ゼロ初期）
 - N=64/128 の単発系列（揺らぎ大、参考）: N=64 WMG 14 反復・FP32 solve 16.1 s/30f、N=128 WMG 21 反復・31〜35 s/3f、負の `r·z` 0、真残差 ≤9.15e−7。
 - 全変更後も `wmg_selfcheck.jl` は機械精度（diag 9.9e−16、coarse 3.1e−15、level_op 5.3e−15、roundtrip 2.2e−15）。
 - 未検討: N=256 スケーリング、不連続場の予防的 ω、`haar3!` のバッファ完全再利用（現状は 1 配列/呼び出しを確保）。
+
+## 2026-12-24 実用精度 tol=1e−3 での表（最適化後構成）
+
+`wmg_bench.jl --coeff var --tol 1e-3`（ν=1、joffset=2、ω=0.9、FP32 precond、warm は min-of-3）。
+
+N=32、30 フレーム:
+
+| method | init | mean | median | max | total |
+|---|---|---|---|---|---|
+| cg | zero | 76.8 | 77.0 | 79 | 2304 |
+| cg | warm | 64.1 | 65.0 | 73 | 1860 |
+| pcg | zero | 60.6 | 60.0 | 65 | 1818 |
+| pcg | warm | 50.6 | 50.0 | 59 | 1466 |
+| wmg | zero | 5.0 | 5.0 | 5 | 150 |
+| wmg | warm | 4.1 | 4.0 | 5 | 118 |
+
+WMG warm 時間: mean 7.47 ms / median 7.33 ms / max 11.47 ms。
+1e−6 設定（前節）: cg 136.9/121.3、pcg 109.9/97.5、wmg 9.0/7.9、WMG 19.14 ms。
+
+N=64、10 フレーム:
+
+| method | init | mean | median | max | total |
+|---|---|---|---|---|---|
+| cg | zero | 158.5 | 158.0 | 163 | 1585 |
+| cg | warm | 129.7 | 134.0 | 140 | 1167 |
+| pcg | zero | 120.0 | 118.0 | 132 | 1200 |
+| pcg | warm | 99.2 | 98.0 | 113 | 893 |
+| wmg | zero | 8.0 | 8.0 | 8 | 80 |
+| wmg | warm | 5.6 | 6.0 | 6 | 50 |
+
+WMG warm 時間: mean 182.8 ms / median 191.0 ms / max 215.9 ms（min-of-3、GC/揺らぎで単発系列より高め）。
+
+- WMG は実用精度でさらに有利: N=32 で zero 9.0→5.0、warm 7.9→4.1 反復、時間 19.1→7.5 ms。
+- 注意: cg/pcg は真残差で収束判定、wmg（`cg_safe`）は再帰残差。WMG の独立真残差は 1e−6 設定では全フレーム tol 以下（最大 9.15e−7）を確認済みだが、1e−3 設定の x は独立再計算していない。
+- 投影後の速度発散は流体側（OzakiFluids #4）の指標で、この圧力 Poisson ベンチでは測定対象外。
