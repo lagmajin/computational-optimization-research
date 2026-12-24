@@ -400,7 +400,7 @@ end
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
-function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=2/3, joffset=2)
+function run_wmg(N, kind, frames, tol, maxiter; nu=1, omega=0.9, joffset=2)
     rows = Dict("cg_zero" => Int[], "cg_warm" => Int[],
                 "pcg_zero" => Int[], "pcg_warm" => Int[],
                 "wmg_zero" => Int[], "wmg_warm" => Int[],
@@ -437,7 +437,7 @@ end
 function main()
     Ns = [8, 16]
     kind = "const"
-    frames, tol, maxiter, nu, omega, joffset = 30, 1e-6, 1000, 1, 2/3, 2
+    frames, tol, maxiter, nu, omega, joffset = 30, 1e-6, 1000, 1, 0.9, 2
     i = 1
     while i <= length(ARGS)
         key = ARGS[i]
