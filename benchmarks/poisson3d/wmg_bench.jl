@@ -275,6 +275,7 @@ end
 # Patch-summed face coefficients at scale s = 2^level: the coarse face value is
 # the sum of the s x s fine faces across it.
 function coarse_faces(fx, fy, fz, ℓ, N)
+    ℓ == 0 && return (Fx=fx, Fy=fy, Fz=fz)
     s = 1 << ℓ
     M = N >> ℓ
     sx = dropdims(sum(sum(reshape(fx, s, M, s, M, N + 1), dims=1), dims=3), dims=(1, 3))

@@ -866,3 +866,17 @@ V サイクルが安くなった後の joffset=2 構成（ν=1、ゼロ初期）
 - 系列反復数は不変: N=32 var 30f = 9.0、N=64 var 10f = 14.0、負 0。
   `wmg_selfcheck.jl` は diag 9.9e−16、coarse 3.1e−15、level_op 6.2e−15 で機械精度のまま。
 - 残り: N=32 では Cholesky 14.6 ms が setup の主成分。N=64 以上では coarse_faces（N=128 で 110 ms）が次。
+
+## 2026-12-24 face_fields の .= 化と coarse_faces の ℓ=0 ショートカット
+
+- `face_fields`（`common_bench.jl`）の `=` + broadcast は中間配列を確保していた。`.=` に変更して融合。
+  出力差 0.0、N=64 6.8→4.5 ms、N=128 54.5→44.7 ms。
+- `coarse_faces` の ℓ=0 は s=1 で入力をそのまま返すのと同じ。`ℓ == 0 && return (Fx=fx, Fy=fy, Fz=fz)`。
+  レベル別コスト（N=128）は旧 [47.2, 16.1, 8.6, 7.2] ms、合計 83.3 → 30.7 ms。
+- セットアップ min（`make_wmg`）: N=16 1.0 ms、N=32 16.7 ms、N=64 28.1 ms（旧 60.4）、
+  N=128 228.1 ms（旧 475.7、当初 909.8 から約 4x 短縮）。
+- 系列反復数は不変: N=32 var 30f = 9.0、N=64 var 10f = 14.0、負 0。
+  `wmg_selfcheck.jl` は diag 9.9e−16、coarse 3.1e−15、level_op 4.4e−15 で機械精度のまま。
+- 失敗の記録: `face_fields` を 1 ループで 3 配列同時に埋める版は N=128 で遅い（52.1→76.1 ms）。
+- 残りのセットアップ内訳（N=128）: diagonal 149 ms、face 35 ms、coarse_faces 31 ms、
+  assemble 10 ms、cholesky 14 ms。N=32 は cholesky 14.6 ms が主。
