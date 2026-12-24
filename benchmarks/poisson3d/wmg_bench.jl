@@ -272,15 +272,23 @@ function apply_level(w, ℓ, v)
     return haar3!(t; levels=w.J - ℓ)
 end
 
-function smooth_details!(u, rhs, ℓ, w, nu)
+function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false)
     M = w.N >> ℓ
     half = M >> 1
     om = w.omegas[ℓ+1]
-    for _ in 1:nu
-        Au = apply_level(w, ℓ, u)
-        @inbounds for k in 1:M, j in 1:M, i in 1:M
-            if i > half || j > half || k > half
-                u[i, j, k] += om * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
+    for step in 1:nu
+        if step == 1 && first_zero
+            @inbounds for k in 1:M, j in 1:M, i in 1:M
+                if i > half || j > half || k > half
+                    u[i, j, k] = om * rhs[i, j, k] / w.diag[i, j, k]
+                end
+            end
+        else
+            Au = apply_level(w, ℓ, u)
+            @inbounds for k in 1:M, j in 1:M, i in 1:M
+                if i > half || j > half || k > half
+                    u[i, j, k] += om * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
+                end
             end
         end
         # Fixed-point carry-over of the smoothed state at the finest level.
@@ -306,7 +314,7 @@ function vcycle!(u, rhs, ℓ, w)
         return
     end
     half = M >> 1
-    smooth_details!(u, rhs, ℓ, w, w.nu)
+    smooth_details!(u, rhs, ℓ, w, w.nu; first_zero=true)
     r = rhs .- apply_level(w, ℓ, u)
     ec = zeros(half, half, half)
     vcycle!(ec, r[1:half, 1:half, 1:half], ℓ + 1, w)
