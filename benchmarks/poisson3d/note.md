@@ -596,3 +596,37 @@ A/B（同一プロセス、N=64 可変、ν=1、joffset=1、ω=2/3、30 回の m
 - `int_bench.jl --N 16 --coeff const --frames 1`: 全変種 13.0 反復、変化なし。
 - 次: `apply_level` の内訳（haar3!/permutedims/apply_coarse_op）を測り、割り当て削減・`1/D` 前計算・
   平滑化回数 ν の再検討へ。
+
+## 2026-12-24 V サイクル費用の内訳と apply_coarse_op のループ化
+
+### 内訳（N=64 可変フレーム 8、level 0、ローカル関数、30 回の min/median）
+
+| 部品 | min | median |
+|---|---:|---:|
+| haar 逆変換（level0） | 5.72 ms | 8.23 ms |
+| haar 正変換（level0） | 6.16 ms | 8.73 ms |
+| apply_coarse_op（broadcast 版） | 15.31 ms | 22.75 ms |
+| 逆変換 + apply_coarse_op | 28.06 ms | 36.63 ms |
+| apply_level ℓ=0 | 30.61 ms | 43.57 ms |
+| 平滑化 1 スイープ（level0） | 0.11 ms | 0.12 ms |
+| permutedims 1 回 | 0.42 ms | 0.55 ms |
+| wmg_precond 全体 | 80.05 ms | 108.08 ms |
+
+- トップレベル closure で測った平滑化 82.9 ms は global 参照によるアーティファクト（ローカル関数では 0.11 ms）。
+  平滑化の `1/D` 前計算は利得がほぼ見込めない（0.11 ms の内側）。
+- `apply_coarse_op` が最大の部品（broadcast 連鎖が M³ の一時配列を約 10 個確保していた）。
+
+### 変更: apply_coarse_op を 7 点ステンシルの単一パスループに
+
+- 出力差 0.0、apply_level 差 0.0（演算順序も同じ）。
+- `apply_coarse_op` 単体: broadcast 15.31/22.75 ms → loop 6.54/7.44 ms（min 2.34x、median 3.06x）。
+- 同一プロセス A/B（両者とも前節の skip-zero 済み、N=64 可変、ν=1、joffset=1、ω=2/3、30 回）:
+
+| frame | 旧 min / median | 新 min / median | 速度比 min / median |
+|---:|---|---|---|
+| 0 | 112.9 / 126.6 ms | 70.2 / 81.8 ms | 1.61x / 1.55x |
+| 8 | 101.0 / 113.1 ms | 68.5 / 73.7 ms | 1.47x / 1.53x |
+
+- 30 フレーム系列（N=16/32/64 可変）: 反復数不変 10.0 / 15.0 / 22.2（合計 300/450/666、負 0）。
+- 次: 残る最大部品は `haar3!`（逆+正で level0 に約 12 ms）。permutedims は 1 回 0.42 ms だが
+  haar3! 1 回に 4 回使う。バッファ再利用・`permutedims!`・次元ごとの実装を検討。

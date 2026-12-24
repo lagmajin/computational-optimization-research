@@ -249,16 +249,21 @@ function coarse_faces(fx, fy, fz, ℓ, N)
     return (Fx=Fx, Fy=Fy, Fz=Fz)
 end
 
+# Single pass over the 7-point stencil: broadcast chains allocated ~10 M^3
+# temporaries per call and were 2-3x slower than this loop.
 function apply_coarse_op(b, Fx, Fy, Fz, M)
-    out = (Fx[:, :, 1:M] .+ Fx[:, :, 2:M+1] .+
-           Fy[:, 1:M, :] .+ Fy[:, 2:M+1, :] .+
-           Fz[1:M, :, :] .+ Fz[2:M+1, :, :]) .* b
-    out[:, :, 2:M] .-= Fx[:, :, 2:M] .* b[:, :, 1:M-1]
-    out[:, :, 1:M-1] .-= Fx[:, :, 2:M] .* b[:, :, 2:M]
-    out[:, 2:M, :] .-= Fy[:, 2:M, :] .* b[:, 1:M-1, :]
-    out[:, 1:M-1, :] .-= Fy[:, 2:M, :] .* b[:, 2:M, :]
-    out[2:M, :, :] .-= Fz[2:M, :, :] .* b[1:M-1, :, :]
-    out[1:M-1, :, :] .-= Fz[2:M, :, :] .* b[2:M, :, :]
+    out = similar(b)
+    @inbounds for k in 1:M, j in 1:M, i in 1:M
+        s = (Fx[k, j, i] + Fx[k, j, i+1] + Fy[k, j, i] + Fy[k, j+1, i] +
+             Fz[k, j, i] + Fz[k+1, j, i]) * b[k, j, i]
+        i > 1 && (s -= Fx[k, j, i] * b[k, j, i-1])
+        i < M && (s -= Fx[k, j, i+1] * b[k, j, i+1])
+        j > 1 && (s -= Fy[k, j, i] * b[k, j-1, i])
+        j < M && (s -= Fy[k, j+1, i] * b[k, j+1, i])
+        k > 1 && (s -= Fz[k, j, i] * b[k-1, j, i])
+        k < M && (s -= Fz[k+1, j, i] * b[k+1, j, i])
+        out[k, j, i] = s
+    end
     return out
 end
 
