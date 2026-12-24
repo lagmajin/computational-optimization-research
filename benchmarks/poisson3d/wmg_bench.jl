@@ -536,7 +536,11 @@ function cg_safe(b, apply, pre, x0, tol, maxiter, w)
         rznew = dot(r, z)
         if rznew <= 0
             negs += 1
-            w.omegas .= w.omegas .* 0.7
+            # The unstable eigenvalue is on the finest detail level (measured
+            # lambda_max is largest there). Damping every level over-weakens
+            # the coarse smoothing and was slower on checker/slab stress
+            # fields; decay only the finest omega.
+            w.omegas[1] *= 0.7
             z = pre(r)
             rznew = dot(r, z)
             p = copy(z)
