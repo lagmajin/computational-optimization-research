@@ -1091,6 +1091,21 @@ WMG warm 時間: mean 182.8 ms / median 191.0 ms / max 215.9 ms（min-of-3、GC/
 - 指針: 滑らかな共通入力 var は ω=0.9 の既定構成（検出 0）。鋭い不連続が疑われる場では
   初期 ω=0.5 + 最細レベル限定の 0.7 減衰防御が安全側の実用設定。
 
+## 2026-12-24 共通入力 common_bench の回帰確認（apply_A 単一パス化後）
+
+`julia common_bench.jl --N 32 64 --coeff var --frames 3 --repeats 1`（`apply_A` を
+`apply_7pt` 共通ループへ統合した後の単体実行）:
+
+| N | cg zero/warm | pcg zero/warm | 旧メモとの整合 |
+|---:|---|---|---|
+| 32 | 135.7 / 119.0 | 114.3 / 99.0 | 30f 平均 cg 136.9・pcg 109.9、3f 部分集合として範囲内 |
+| 64 | 279.0 / 244.0 | 226.0 / 197.5 | 10f/30f cg 278.8〜280.1・pcg 216〜226、最大 234 と整合 |
+
+- 反復数・収束履歴は共通化前と変わらない。`apply_A` は演算順序の整理と 7 点 stencil の
+  共通化のみで、数値経路（diagonal・CG/PCG・真残差判定）は不変。
+- 表示時間は単発・`common_bench` の真残差再計算（毎反復で追加 apply_A + norm）込みで
+  揺らぎが大きい。方式比較は反復数と min-of-3 を主指標とする方針は変更なし。
+
 ## 2026-12-24 N=128 FP64/FP32 プレコンディショナ A/B（experiments/ 再編後）
 
 `experiments/` への移行は `git mv`（rename 100%）と索引 README・層 README の更新のみで、
