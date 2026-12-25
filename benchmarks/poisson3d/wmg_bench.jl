@@ -248,12 +248,20 @@ function make_wmg(a; nu=2, omega=0.35, int_mode=:fp, reconvert=false, joffset=0,
     Ac = assemble_coarse(N, J, K, fx64, fy64, fz64)
     facA = cholesky(Ac)
     levels = [coarse_faces(fx, fy, fz, ℓ, N) for ℓ in 0:J]
+    # Per-level work buffers (M^3, M=N>>ℓ): scratch for haar3!, and two work arrays
+    # for in-place level_physical! / post-smooth stencil. ec/rc are allocated per
+    # vcycle call (small, and avoids recursion aliasing with child-level b/t).
+    scratch = [Array{T,3}(undef, N >> ℓ, N >> ℓ, N >> ℓ) for ℓ in 0:J]
+    work_a = [Array{T,3}(undef, N >> ℓ, N >> ℓ, N >> ℓ) for ℓ in 0:J]
+    work_b = [Array{T,3}(undef, N >> ℓ, N >> ℓ, N >> ℓ) for ℓ in 0:J]
+    sol = zeros(T, N, N, N)
     qmax = int_mode === :int16 ? Float64(2^15 - 1) :
            int_mode === :int32 ? Float64(2^31 - 1) :
            int_mode === :int64 ? Float64(2^62) : 0.0
     om0 = omega === :auto ? zero(T) : T(omega)
     w = (N=N, J=J, K=K, A=A, Ahat=Ahat, diag=diag, nu=nu, omega=omega, Acoarse=Ac, facA=facA,
-         levels=levels, int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
+         levels=levels, scratch=scratch, work_a=work_a, work_b=work_b, sol=sol,
+         int_mode=int_mode, int_scale=Ref(0.0), rescales=Ref(0),
          qmax=qmax, roundings=Ref(0), reconvert=reconvert, omegas=fill(om0, J + 1))
     if omega === :auto
         omegas = T.([omega_scale * 2 / (3 * estimate_lmax(w, ℓ)) for ℓ in 0:J])
@@ -317,6 +325,23 @@ function apply_level(w, ℓ, u)
     return haar3!(t; levels=w.J - ℓ)
 end
 
+# In-place variant: writes A_j*u into dst, using b/t as scratch (all M^3, distinct).
+function apply_level!(dst, w, ℓ, u, b, t)
+    M = w.N >> ℓ
+    lev = w.levels[ℓ+1]
+    levels = w.J - ℓ
+    copyto!(b, u)
+    bphys = haar3!(b; inverse=true, levels=levels, scratch=t) # levels==0 -> b, else -> t
+    apply_7pt!(dst, bphys, lev.Fx, lev.Fy, lev.Fz, M)
+    s = eltype(u)(2.0^(-3ℓ))
+    @inbounds @. dst = dst * s
+    out = haar3!(dst; levels=levels, scratch=b) # levels==0 -> dst, else -> b
+    if out !== dst
+        copyto!(dst, out)
+    end
+    return dst
+end
+
 # Stage-1 low-pass along each axis of an M^3 array -> (M/2)^3.
 function lowpass3(t)
     M = size(t, 1); half = M >> 1
@@ -355,6 +380,23 @@ function level_physical(w, ℓ, u)
     return b, t
 end
 
+# In-place variant: fills b with physical-space inverse(u) and t with physical A_ℓ u.
+# Uses `scratch` as the Haar scratch for levels>0. b and t must be distinct M^3 buffers.
+function level_physical!(b, t, w, ℓ, u, scratch)
+    M = w.N >> ℓ
+    lev = w.levels[ℓ+1]
+    levels = w.J - ℓ
+    copyto!(b, u)
+    bphys = haar3!(b; inverse=true, levels=levels, scratch=scratch) # levels==0 -> b, else -> scratch
+    if bphys !== b
+        copyto!(b, bphys)
+    end
+    apply_7pt!(t, b, lev.Fx, lev.Fy, lev.Fz, M)
+    s = eltype(u)(2.0^(-3ℓ))
+    @inbounds @. t = t * s
+    return b, t
+end
+
 function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false, Au_first=nothing)
     M = w.N >> ℓ
     half = M >> 1
@@ -367,7 +409,12 @@ function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false, Au_first=nothing)
                 end
             end
         else
-            Au = (step == 1 && Au_first !== nothing) ? Au_first : apply_level(w, ℓ, u)
+            if step == 1 && Au_first !== nothing
+                Au = Au_first
+            else
+                Au = w.work_b[ℓ+1]
+                apply_level!(Au, w, ℓ, u, w.work_a[ℓ+1], w.scratch[ℓ+1])
+            end
             @inbounds for k in 1:M, j in 1:M, i in 1:M
                 if i > half || j > half || k > half
                     u[i, j, k] += om * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
@@ -404,31 +451,49 @@ function vcycle!(u, rhs, ℓ, w)
     half = M >> 1
     levels = w.J - ℓ
     smooth_details!(u, rhs, ℓ, w, w.nu; first_zero=true)
-    b, t = level_physical(w, ℓ, u)
+    b = w.work_a[ℓ+1]
+    t = w.work_b[ℓ+1]
+    level_physical!(b, t, w, ℓ, u, w.scratch[ℓ+1])
     rc = rhs[1:half, 1:half, 1:half] .- coarse_block_forward(t, levels)
     ec = zeros(T, half, half, half)
     vcycle!(ec, rc, ℓ + 1, w)
     u[1:half, 1:half, 1:half] .+= ec
     # physical(ec embedded) = upsample2(inverse transform of the half^3 block) * 2^{-3/2}
-    cphys = levels == 1 ? ec : haar3!(copy(ec); inverse=true, levels=levels-1)
+    cphys = if levels == 1
+        ec
+    else
+        cbuf = w.scratch[ℓ+2]
+        copyto!(cbuf, ec)
+        haar3!(cbuf; inverse=true, levels=levels-1, scratch=w.work_b[ℓ+2])
+    end
     scale = T(ISQRT2) * T(ISQRT2) * T(ISQRT2)
     @inbounds for k in 1:M, j in 1:M, i in 1:M
         b[k, j, i] += cphys[(k+1)>>1, (j+1)>>1, (i+1)>>1] * scale
     end
     lev = w.levels[ℓ+1]
-    tnew = apply_coarse_op(b, lev.Fx, lev.Fy, lev.Fz, M) .* T(2.0^(-3ℓ))
-    Au = haar3!(tnew; levels=levels)
+    apply_7pt!(t, b, lev.Fx, lev.Fy, lev.Fz, M)
+    s = T(2.0^(-3ℓ))
+    @inbounds @. t = t * s
+    Au = haar3!(t; levels=levels, scratch=w.scratch[ℓ+1])
     smooth_details!(u, rhs, ℓ, w, w.nu; Au_first=Au)
 end
 
 function wmg_precond(r, w)
     w.int_mode != :fp && w.reconvert && (w.int_scale[] = 0.0)
     T = eltype(w.diag)
-    rhs = haar3!((eltype(r) === T ? copy(r) : T.(r)); levels=w.J)
-    u = zeros(T, w.N, w.N, w.N)
+    rin = eltype(r) === T ? copy(r) : T.(r)
+    rhs = haar3!(rin; levels=w.J, scratch=w.scratch[1])
+    # haar3! returns scratch when levels>0; copy into rin (dead) so scratch[1]
+    # stays free as the level-0 Haar scratch during vcycle.
+    if rhs !== rin
+        copyto!(rin, rhs)
+        rhs = rin
+    end
+    u = w.sol
+    fill!(u, zero(T))
     vcycle!(u, rhs, 0, w)
-    out = haar3!(u; inverse=true, levels=w.J)
-    return T === Float64 ? out : convert(Array{Float64, 3}, out)
+    out = haar3!(u; inverse=true, levels=w.J, scratch=w.scratch[1])
+    return T === Float64 ? copy(out) : convert(Array{Float64, 3}, out)
 end
 
 # --------------------------------------------------------------------------

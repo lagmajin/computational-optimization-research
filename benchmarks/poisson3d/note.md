@@ -1143,3 +1143,39 @@ N=32 var 30 フレーム、joffset=2、ω=0.9、FP32 precond、ν=1/2/3 をフ�
   作用回数（2ν 程度）は単調増。既定 ν=1 を維持する。
 - 旧来の ν スイープ（ω=0.35 / joff=1 / FP64、note 前半）では ν=2 が僅かに反復減だったが、
   exact diagonal・ω=0.9・joff=2・FP32・V サイクル費用削減後の現在構成では差が消えた。
+
+## 2026-12-25 WMG 前処理のバッファ再利用（N=256 メモリ交通候補）
+
+`wmg_bench.jl` のホットパスを in-place 化した（数値経路・反復数は不変）。
+
+- `make_wmg` にレベルごとの作業バッファ `scratch/work_a/work_b/sol`（各 M^3、M=N>>ℓ）を追加。
+- `haar3!` は既存の `scratch` 引数を活用。`level_physical!`/`apply_level!` を追加し、
+  `smooth_details!` の `apply_level`（3 配列/回）と `vcycle!` の前後処理をバッファ再利用に変更。
+- `wmg_precond` は `rin`/`sol` を再利用し、`haar3!` が `scratch` を返す場合は `rin` へ
+  コピーして `scratch[1]` を V サイクル中の level-0 Haar scratch として解放（aliasing 防止）。
+- `ec`/`rc` は再帰レベル間のエイリアスを避けるため vcycle 呼び出しごとの確保のまま。
+  `coarse_block_forward` の `lowpass3` 内部一時配列も未変更。診断用の `apply_level`/`level_physical` は残置。
+
+正しさ（変更後）:
+- `wmg_selfcheck.jl`: const roundtrip 1.8e−15 / symmetry 4.3e−14 / diag 7.9e−16 / level_op 5.3e−15 / coarse 2.2e−15。
+  var roundtrip 1.8e−15 / symmetry 6.4e−14 / diag 9.9e−16 / level_op 4.4e−15 / coarse 3.1e−15。
+- `wmg_bench.jl --N 32 --coeff var --frames 5`: wmg zero 9.0 / warm 8.0（従来同値）。
+- `wmg_bench.jl --N 64 --coeff var --frames 3`: wmg zero 14.0 / warm 12.0。
+- `wmg_bench.jl --N 32 --coeff var --frames 3 --nu 2`: wmg zero 9.0 / warm 7.0。
+
+`wmg_precond` 1 回あたりの割当（`GC.gc(); GC.gc(); @allocated`、warmup 後、Float32・joff=2・ν=1）:
+
+| N | 変更前 bytes (MiB) | 変更後 bytes (MiB) | 削減率 |
+|---:|---:|---:|---:|
+| 64 | 16,758,537 (15.98) | 6,139,707 (5.86) | 2.73x |
+| 128 | 134,207,936 (127.99) | 48,090,899 (45.86) | 2.79x |
+| 256 | 1,073,747,431 (1024.00) | 383,649,867 (365.88) | 2.80x |
+
+min-of-5 `@elapsed`（同条件、ノイズあり）: N=64 15.76→14.79 ms、N=128 245.14→234.47 ms、
+N=256 3911→4189 ms。N=256 はこの計測ではむしろ遅く、帯域律速の主因は配列割当ではなく
+Haar/ステンシルの読み書きそのもの（作業配列を持ち回っても総読書き量はほぼ同じ）とみられる。
+割当削減は GC 圧・ピークメモリには効くが、N=256 単発時間の改善は確認できず（負の結果）。
+
+残る割当源: vcycle ごとの `ec=zeros`/`rc` 実体化、`coarse_block_forward` 内の
+`lowpass3` 一時配列、`wmg_precond` 境界の `copy(r)`/`copy(out)`。次の候補は
+`lowpass3!`/`coarse_block_forward!` の in-place 化と rc のバッファ化（ただし効果は同様に限定的な可能性）。
