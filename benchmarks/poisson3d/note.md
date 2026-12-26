@@ -1179,3 +1179,35 @@ Haar/ステンシルの読み書きそのもの（作業配列を持ち回って
 残る割当源: vcycle ごとの `ec=zeros`/`rc` 実体化、`coarse_block_forward` 内の
 `lowpass3` 一時配列、`wmg_precond` 境界の `copy(r)`/`copy(out)`。次の候補は
 `lowpass3!`/`coarse_block_forward!` の in-place 化と rc のバッファ化（ただし効果は同様に限定的な可能性）。
+
+## 2026-12-25 ループ順序修正（contiguous dim1 の stride アクセス解消）
+
+`apply_7pt!`（`common_bench.jl`）と WMG ホットループ（`wmg_bench.jl`）のネスト順が
+Julia の contiguous な第1次元を stride していたため修正した（数値・反復数は不変）。
+
+- `apply_7pt!`: `for k in 1:M, j in 1:M, i in 1:M`（最内が i=第3次元で dim1 を stride）
+  → `for i in 1:M, j in 1:M, k in 1:M`（最内が k=第1次元、配列 `[k,j,i]` と一致）。
+- `smooth_details!` / correction 注入 / `diagonal_hat` も第1次元（配列先頭 index）を最内へ。
+  `mask_details!` は変数名は紛らわしいが条件が対称で実効アクセスは等価（setup 専用）のため未変更。
+- `lowpass3` は元から第1次元最内で変更なし。
+
+正しさ（変更後）:
+- `wmg_selfcheck.jl`: const roundtrip 2.7e−15 / symmetry 7.1e−15 / diag 7.9e−16 / level_op 5.3e−15 / coarse 2.2e−15。
+  var roundtrip 1.8e−15 / symmetry 2.8e−14 / diag 9.9e−16 / level_op 5.3e−15 / coarse 3.1e−15。
+- `wmg_bench.jl --N 32 --coeff var --frames 5`: wmg zero 9.0 / warm 8.0（cg/pcg 同値）。
+- `--N 64 --frames 3`: wmg zero 14.0 / warm 12.0。`--N 128 --frames 3`: wmg zero 21.0 / warm 18.0。
+- N=256 1フレーム smoke（単体実行）: wmg 31 iter / rel 6.70e−7（CG 単体は 1000 iter で 1.39e−5、未収束）。
+- `common_bench.jl --N 32 64 --coeff var --frames 3 --repeats 1`: N=32 cg 135.7/119.0 pcg 114.3/99.0、N=64 cg 279.0/244.0 pcg 226.0/197.5（記録値と一致）。
+
+性能（同一マシン、warmup 後）:
+- `apply_7pt!` 単体 microbench（Float32, min-of-10、同一プロセスで旧/新ループ比較）:
+  N=64 3.061→0.428 ms (7.16x)、N=128 75.099→3.363 ms (22.33x)、N=256 1027.686→32.976 ms (31.17x)。
+- `wmg_precond` min-of-5 `@elapsed`（Float32/joff=2/ν=1、`git stash` で修正前に退避→計測→復元した同手順比較）:
+  N=64 12.99→4.98 ms、N=128 262.14→74.24 ms、N=256 4190.04→1508.09 ms（N=256 は 2.78x）。
+- `common_bench.jl --N 64 --coeff var --frames 3 --repeats 1`（別プロセス 1 回ずつ、反復数同一）:
+  修正前 cg zero 4204.79 ms / pcg zero 3381.95 ms → 修正後 1089.19 ms / 1017.8 ms。
+  CG は毎反復で真残差再計算に `apply_A` を呼ぶため恩恵が大きい。
+
+メモ: wmg_bench の "wmg time | warm" 行は CG ソルブ全体（真残差再計算込み）のため precond 単体より大きい。
+N=256 で precond 単体は 1.5s 程度まで下がったが、Haar の permutedims 3パス/ステンシル読み書きの帯域自体は残る。
+次の候補は `lowpass3!`/`coarse_block_forward!` の in-place 化・rc/ec バッファ化（alloc 削減、ただし前回同様に時間効果は限定的な可能性）、Haar permutedims 削減、または未解決バックログ（不連続高コントラスト場の予防的 ω 選択 / SPD を保つ restart、流体側 post-projection 速度発散）。

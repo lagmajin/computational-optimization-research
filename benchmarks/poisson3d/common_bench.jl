@@ -39,8 +39,10 @@ end
 
 # Single-pass 7-point stencil: broadcast chains over the face arrays were
 # 2-3x slower and allocated temporaries on every call.
+# Loop order is i,j,k (k innermost) so the first/contiguous Julia dimension (k=z)
+# is traversed sequentially; the old k,j,i order strided the contiguous dim.
 function apply_7pt!(out, u, Fx, Fy, Fz, M)
-    @inbounds for k in 1:M, j in 1:M, i in 1:M
+    @inbounds for i in 1:M, j in 1:M, k in 1:M
         s = (Fx[k, j, i] + Fx[k, j, i+1] + Fy[k, j, i] + Fy[k, j+1, i] +
              Fz[k, j, i] + Fz[k+1, j, i]) * u[k, j, i]
         i > 1 && (s -= Fx[k, j, i] * u[k, j, i-1])

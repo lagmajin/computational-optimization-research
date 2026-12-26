@@ -138,7 +138,8 @@ function diagonal_hat(N, J, fx, fy, fz)
     end
 
     d = zeros(T, N, N, N)
-    @inbounds for k in 1:N, j in 1:N, i in 1:N
+    # i=x(dim3), j=y(dim2), k=z(dim1, contiguous) — k must be innermost.
+    @inbounds for i in 1:N, j in 1:N, k in 1:N
         sti = stv[i]; stj = stv[j]; stk = stv[k]
         si = sv[i]; sj = sv[j]; sk = sv[k]
         k1 = stk + sk + 1; k0 = stk + 1
@@ -403,6 +404,8 @@ function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false, Au_first=nothing)
     om = w.omegas[ℓ+1]
     for step in 1:nu
         if step == 1 && first_zero
+            # u/diag/rhs are indexed [dim1, dim2, dim3]; dim1 is contiguous in Julia.
+            # The first index here is loop variable `i` (innermost) — sequential access.
             @inbounds for k in 1:M, j in 1:M, i in 1:M
                 if i > half || j > half || k > half
                     u[i, j, k] = om * rhs[i, j, k] / w.diag[i, j, k]
@@ -467,7 +470,7 @@ function vcycle!(u, rhs, ℓ, w)
         haar3!(cbuf; inverse=true, levels=levels-1, scratch=w.work_b[ℓ+2])
     end
     scale = T(ISQRT2) * T(ISQRT2) * T(ISQRT2)
-    @inbounds for k in 1:M, j in 1:M, i in 1:M
+    @inbounds for i in 1:M, j in 1:M, k in 1:M
         b[k, j, i] += cphys[(k+1)>>1, (j+1)>>1, (i+1)>>1] * scale
     end
     lev = w.levels[ℓ+1]
