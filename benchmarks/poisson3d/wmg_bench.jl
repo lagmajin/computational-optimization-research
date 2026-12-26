@@ -81,6 +81,60 @@ function transform_columns!(u, inverse, levels)
     end
 end
 
+# Blocked 3D permutes for the two stride-heavy cases in haar3!. At N>=128 the
+# (3,2,1)/(2,3,1) permutedims! are cache-hostile (measured dominant Haar cost at
+# N=256); tiling keeps source/destination blocks in cache. (2,1,3) is already a
+# cheap plane-swap pattern, so it stays on Base permutedims!.
+function _perm321_blocked!(dst::AbstractArray{T,3}, src::AbstractArray{T,3}) where T
+    n1, n2, n3 = size(src)
+    B = 16
+    @inbounds for i in 1:B:n1
+        imax = min(i + B - 1, n1)
+        for j in 1:B:n2
+            jmax = min(j + B - 1, n2)
+            for k in 1:B:n3
+                kmax = min(k + B - 1, n3)
+                for kk in k:kmax, jj in j:jmax, ii in i:imax
+                    dst[kk, jj, ii] = src[ii, jj, kk]
+                end
+            end
+        end
+    end
+    return dst
+end
+
+function _perm231_blocked!(dst::AbstractArray{T,3}, src::AbstractArray{T,3}) where T
+    n1, n2, n3 = size(src)
+    B = 16
+    @inbounds for i in 1:B:n1
+        imax = min(i + B - 1, n1)
+        for j in 1:B:n2
+            jmax = min(j + B - 1, n2)
+            for k in 1:B:n3
+                kmax = min(k + B - 1, n3)
+                for kk in k:kmax, jj in j:jmax, ii in i:imax
+                    dst[jj, kk, ii] = src[ii, jj, kk]
+                end
+            end
+        end
+    end
+    return dst
+end
+
+@inline function _perm321!(dst, src)
+    if length(src) >= 128^3
+        return _perm321_blocked!(dst, src)
+    end
+    return permutedims!(dst, src, (3, 2, 1))
+end
+
+@inline function _perm231!(dst, src)
+    if length(src) >= 128^3
+        return _perm231_blocked!(dst, src)
+    end
+    return permutedims!(dst, src, (2, 3, 1))
+end
+
 # Mutates u and scratch; returns the array holding the transform.
 # levels == 0 is a no-op and returns u. Pass preallocated scratch (same
 # size/type as u) on hot paths to avoid the 1-array/call alloc.
@@ -89,9 +143,9 @@ function haar3!(u; inverse=false, levels, scratch=similar(u))
     transform_columns!(u, inverse, levels)
     permutedims!(scratch, u, (2, 1, 3))
     transform_columns!(scratch, inverse, levels)
-    permutedims!(u, scratch, (3, 2, 1))
+    _perm321!(u, scratch)
     transform_columns!(u, inverse, levels)
-    permutedims!(scratch, u, (2, 3, 1))
+    _perm231!(scratch, u)
     return scratch
 end
 
@@ -274,9 +328,9 @@ end
 # Power iteration on D^{-1} A_j restricted to the detail subspace (the only
 # part the smoother touches), to bound the smoothing eigenvalue.
 function mask_details!(x, half)
-    for k in axes(x, 1), j in axes(x, 2), i in axes(x, 3)
-        if !(i > half || j > half || k > half)
-            x[i, j, k] = 0.0
+    @inbounds for i3 in axes(x, 3), i2 in axes(x, 2), i1 in axes(x, 1)
+        if !(i1 > half || i2 > half || i3 > half)
+            x[i1, i2, i3] = 0.0
         end
     end
     return x
@@ -404,11 +458,11 @@ function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false, Au_first=nothing)
     om = w.omegas[ℓ+1]
     for step in 1:nu
         if step == 1 && first_zero
-            # u/diag/rhs are indexed [dim1, dim2, dim3]; dim1 is contiguous in Julia.
-            # The first index here is loop variable `i` (innermost) — sequential access.
-            @inbounds for k in 1:M, j in 1:M, i in 1:M
-                if i > half || j > half || k > half
-                    u[i, j, k] = om * rhs[i, j, k] / w.diag[i, j, k]
+            # u/diag/rhs are indexed [dim1, dim2, dim3]; dim1 is contiguous in Julia,
+            # so dim1 index (i1) must be the innermost loop variable.
+            @inbounds for i3 in 1:M, i2 in 1:M, i1 in 1:M
+                if i1 > half || i2 > half || i3 > half
+                    u[i1, i2, i3] = om * rhs[i1, i2, i3] / w.diag[i1, i2, i3]
                 end
             end
         else
@@ -418,9 +472,9 @@ function smooth_details!(u, rhs, ℓ, w, nu; first_zero=false, Au_first=nothing)
                 Au = w.work_b[ℓ+1]
                 apply_level!(Au, w, ℓ, u, w.work_a[ℓ+1], w.scratch[ℓ+1])
             end
-            @inbounds for k in 1:M, j in 1:M, i in 1:M
-                if i > half || j > half || k > half
-                    u[i, j, k] += om * (rhs[i, j, k] - Au[i, j, k]) / w.diag[i, j, k]
+            @inbounds for i3 in 1:M, i2 in 1:M, i1 in 1:M
+                if i1 > half || i2 > half || i3 > half
+                    u[i1, i2, i3] += om * (rhs[i1, i2, i3] - Au[i1, i2, i3]) / w.diag[i1, i2, i3]
                 end
             end
         end

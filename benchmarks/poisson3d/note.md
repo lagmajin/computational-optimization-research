@@ -1211,3 +1211,31 @@ Julia の contiguous な第1次元を stride していたため修正した（�
 メモ: wmg_bench の "wmg time | warm" 行は CG ソルブ全体（真残差再計算込み）のため precond 単体より大きい。
 N=256 で precond 単体は 1.5s 程度まで下がったが、Haar の permutedims 3パス/ステンシル読み書きの帯域自体は残る。
 次の候補は `lowpass3!`/`coarse_block_forward!` の in-place 化・rc/ec バッファ化（alloc 削減、ただし前回同様に時間効果は限定的な可能性）、Haar permutedims 削減、または未解決バックログ（不連続高コントラスト場の予防的 ω 選択 / SPD を保つ restart、流体側 post-projection 速度発散）。
+
+## 2026-12-25 Haar の stride-heavy permute をブロック化（N>=128）
+
+上のプロファイルで `haar3!` のコストは N=256 で `permutedims (3,2,1)` 204.6ms / `(2,3,1)` 94.7ms が支配的
+（`(2,1,3)` は 18.5ms、`transform_columns!` dim1 は 7.3ms）だったため、stride-heavy な 2 つだけを
+キャッシュブロック化した（`wmg_bench.jl`、数値・反復数は不変）。
+
+- `_perm321_blocked!` / `_perm231_blocked!`（16^3 タイル）を追加し、`haar3!` の `(3,2,1)` / `(2,3,1)` に使用。
+- `(2,1,3)` は plane-swap 寄りで元から安価なため Base `permutedims!` のまま。
+- `length(src) >= 128^3` のときだけ blocked 経路（N=64 は Base のまま）。追加配列確保なし（dst へ直接書き込み）。
+
+正しさ（変更後）:
+- `wmg_selfcheck.jl`: const roundtrip 2.2e−15 / symmetry 1.4e−14 / diag 7.9e−16 / level_op 7.1e−15 / coarse 2.2e−15。
+  var roundtrip 2.2e−15 / symmetry 0 / diag 9.9e−16 / level_op 5.3e−15 / coarse 3.1e−15（inverse roundtrip 含む）。
+- `wmg_bench.jl --N 32 --coeff var --frames 5`: wmg zero 9.0 / warm 8.0（cg/pcg 同値）。
+- `--N 64 --frames 3`: wmg zero 14.0 / warm 12.0。`--N 128 --frames 3`: wmg zero 21.0 / warm 18.0。
+- N=256 1フレーム smoke: wmg 31 iter / rel 6.70e−7。
+
+性能（同一マシン、warmup 後）:
+- blocked permute 単体 microbench（Float32, min-of-10）:
+  N=128 `(3,2,1)` 6.56→4.16 ms (1.58x), `(2,3,1)` 5.35→4.91 ms (1.09x)。
+  N=256 `(3,2,1)` 171.28→36.69 ms (4.67x), `(2,3,1)` 88.23→42.07 ms (2.10x)。
+- `wmg_precond` min-of-7 `@elapsed`（Float32/joff=2/ν=1、`git stash` で blocked-permute 前に退避→計測→復元した同手順比較）:
+  N=128 79.94→79.63 ms（ノイズ範囲）、N=256 1562.2→747.39 ms（2.09x）。N=64 はゲート外で挙動不変。
+
+プロファイル（同条件、目安）: N=256 haar3 fwd+inv top 699.3→236.1 ms、vcycle 1046.5→451.2 ms。
+N=128 は 33.9→25.5 ms / 49.6→46.5 ms 程度で全体 precond 差はノイズに埋もれた。
+次の候補は Haar の残りコスト（`(2,1,3)` + transform_columns!）削減、`lowpass3!`/rc/ec の in-place 化（alloc は減るが時間効果は前回同様に限定的見込み）、または未解決バックログ（不連続高コントラスト場の予防的 ω 選択 / SPD を保つ restart、流体側 post-projection 速度発散）。
